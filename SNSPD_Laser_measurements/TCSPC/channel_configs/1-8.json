@@ -1,0 +1,7 @@
+{
+  "time_window_ns": [14.0, 17.0],
+  "enable_photon_fitting": true,
+  "tail_cut_ns": 75.7,
+  "tail_cut_ns_high_block": 75.75,
+  "tail_cut_block_threshold": 160
+}

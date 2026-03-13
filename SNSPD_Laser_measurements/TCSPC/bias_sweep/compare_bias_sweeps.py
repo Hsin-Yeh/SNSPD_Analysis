@@ -8,6 +8,13 @@ import matplotlib.pyplot as plt
 import json
 from pathlib import Path
 import sys
+import argparse
+
+TCSPC_ROOT = Path(__file__).resolve().parent.parent
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from channel_config import load_channel_config
 
 
 def load_bias_sweep_data(summary_file):
@@ -17,7 +24,7 @@ def load_bias_sweep_data(summary_file):
     return data
 
 
-def plot_combined_bias_sweeps(data_files, output_dir=None):
+def plot_combined_bias_sweeps(data_files, output_dir=None, excluded_powers_nw=None):
     """
     Create combined plots comparing multiple bias sweeps.
     
@@ -49,6 +56,17 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
         print("ERROR: No valid datasets loaded")
         return
     
+    if excluded_powers_nw is None:
+        excluded_powers_nw = set()
+    else:
+        excluded_powers_nw = {float(v) for v in excluded_powers_nw}
+
+    datasets = [d for d in datasets if float(d.get('laser_power_nW', 0)) not in excluded_powers_nw]
+
+    if len(datasets) == 0:
+        print("ERROR: No datasets left after exclusions")
+        return
+
     # Sort by laser power
     datasets.sort(key=lambda x: x.get('laser_power_nW', 0))
     
@@ -70,11 +88,21 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
         else:
             signal_datasets.append(data)
     
-    # Plot signal datasets on left axis (normalized)
+    # Plot signal datasets on left axis.
+    # Keep historical behavior for this combined view by normalizing the total in-window rate
+    # (net signal + estimated dark), while dark itself is shown separately on right axis.
     for idx, data in enumerate(signal_datasets):
         power_nW = data.get('laser_power_nW', 0)
         bias = np.array(data['bias_voltages_mV'])
-        counts_norm = np.array(data['signal_rates_normalized'])
+        signal_rates = np.array(data.get('signal_rates_cts_s', []), dtype=float)
+        dark_rates = np.array(data.get('dark_rates_cts_s', []), dtype=float)
+
+        if signal_rates.size > 0 and dark_rates.size == signal_rates.size:
+            total_rates = signal_rates + dark_rates
+            max_total = np.max(total_rates) if np.max(total_rates) > 0 else 1.0
+            counts_norm = total_rates / max_total
+        else:
+            counts_norm = np.array(data.get('signal_rates_normalized', []), dtype=float)
         
         label = f'{power_nW:.0f} nW'
         color = colors[idx % len(colors)]
@@ -83,14 +111,22 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
         ax1.plot(bias, counts_norm, marker=marker, color=color, markersize=8, 
                 linewidth=2, alpha=0.8, label=label, zorder=5)
     
-    # Plot dark data on right axis (absolute counts)
+    dark_counts_for_axis = None
+
+    # Plot dark data on right axis (absolute counts from no-light dataset)
+    # Prefer full-cycle continuous dark rate (duty-cycle corrected by sync period).
     if dark_data is not None:
         bias_dark = np.array(dark_data['bias_voltages_mV'])
-        counts_dark = np.array(dark_data['signal_rates_cts_s'])
+        counts_dark = np.array(dark_data.get('continuous_rates_full_cycle_cts_s', []), dtype=float)
+        if counts_dark.size == 0 or np.nanmax(counts_dark) <= 0:
+            counts_dark = np.array(dark_data.get('continuous_rates_cts_s', []), dtype=float)
+        if counts_dark.size == 0 or np.nanmax(counts_dark) <= 0:
+            counts_dark = np.array(dark_data.get('dark_rates_cts_s', dark_data.get('signal_rates_cts_s', [])), dtype=float)
+        dark_counts_for_axis = counts_dark
         
         # Plot individual dark count points for each bias
         ax1_right.plot(bias_dark, counts_dark, marker='o', color='gray', markersize=6, 
-                      linewidth=1.5, alpha=0.6, label='Dark counts', zorder=5)
+                      linewidth=1.5, alpha=0.6, label='Dark counts (0 nW, no light)', zorder=5)
     
     
     ax1.set_xlabel('Bias Voltage Ib (mV)', fontsize=12)
@@ -102,9 +138,8 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
     left_min, left_max = ax1.get_ylim()
     
     # Set right y-axis limits to align zero points
-    if dark_data is not None:
-        counts_dark = np.array(dark_data['signal_rates_cts_s'])
-        max_dark = np.max(counts_dark)
+    if dark_counts_for_axis is not None and len(dark_counts_for_axis) > 0:
+        max_dark = np.max(dark_counts_for_axis)
         # Calculate right axis limits so 0 aligns with left axis 0
         # Position of 0 on left axis: -0.05 / (1.15 - (-0.05)) = -0.05 / 1.2
         # We want right axis 0 at same position: right_min / (right_max - right_min) = -0.05 / 1.2
@@ -123,7 +158,6 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
     ax1_top.set_xlim(bias_min/90, bias_max/90)  # Convert to ratio
     ax1_top.set_xlabel('Normalized Bias Ib/Isw', fontsize=12)
     
-    ax1.set_title('SNSPD Response vs Bias Voltage\n(Efficiency & Dark Counts)', fontsize=13, weight='bold')
     ax1.grid(True, alpha=0.3)
     
     # Format y-axis colors
@@ -171,7 +205,6 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
     
     ax2.set_xlabel('Bias Voltage (mV)', fontsize=12)
     ax2.set_ylabel('Normalized Count Rate [log scale]', fontsize=12)
-    ax2.set_title('SNSPD Response vs Bias - Log Scale\n(Multiple Laser Powers)', fontsize=13, weight='bold')
     ax2.grid(True, alpha=0.3, which='both')
     ax2.legend(fontsize=10, loc='best')
     
@@ -206,7 +239,6 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
     
     ax3.set_xlabel('Bias Voltage (mV)', fontsize=12)
     ax3.set_ylabel('Count Rate (cts/s)', fontsize=12)
-    ax3.set_title('SNSPD Absolute Count Rates vs Bias\n(Multiple Laser Powers)', fontsize=13, weight='bold')
     ax3.grid(True, alpha=0.3)
     ax3.legend(fontsize=10, loc='best')
     
@@ -253,7 +285,6 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
     ax4.axhline(y=0.5, color='gray', linestyle=':', linewidth=1.5, alpha=0.6, label='50% level')
     ax4.set_xlabel('Bias Voltage (mV)', fontsize=12)
     ax4.set_ylabel('Normalized Count Rate', fontsize=12)
-    ax4.set_title('Threshold Region Detail (60-80 mV)\n(Multiple Laser Powers)', fontsize=13, weight='bold')
     ax4.grid(True, alpha=0.3)
     ax4.legend(fontsize=10, loc='best')
     ax4.set_xlim([60, 80])
@@ -294,23 +325,38 @@ def plot_combined_bias_sweeps(data_files, output_dir=None):
 
 
 if __name__ == '__main__':
-    # Default: look for summary files in standard locations
-    base_output = Path("/Users/ya/SNSPD_analyzed_output/TCSPC/SMSPD_3")
-    
-    data_files = [
-        base_output / "bias_sweep" / "0nW" / "bias_sweep_summary.json",
-        base_output / "bias_sweep" / "99nW" / "bias_sweep_summary.json",
-        base_output / "bias_sweep" / "1442nW" / "bias_sweep_summary.json",
-    ]
-    
-    # Check if files exist
-    valid_files = [str(f) for f in data_files if f.exists()]
-    
+    parser = argparse.ArgumentParser(description='Compare multiple bias sweep summary files')
+    parser.add_argument('--summary-file', action='append', default=[],
+                        help='Path to a bias_sweep_summary.json (can be provided multiple times)')
+    parser.add_argument('--base-dir', help='Base directory containing bias sweep subfolders')
+    parser.add_argument('--output-dir', required=True, help='Output directory for combined plots')
+    parser.add_argument('--channel', help='Channel label for loading config overrides')
+    args = parser.parse_args()
+
+    excluded_powers_nw = []
+    if args.channel:
+        config = load_channel_config(args.channel)
+        excluded_powers_nw = config.get('bias_sweep_excluded_powers_nW', [])
+
+    valid_files = []
+
+    for summary_file in args.summary_file:
+        path_obj = Path(summary_file)
+        if path_obj.exists():
+            valid_files.append(str(path_obj))
+
+    if args.base_dir:
+        base_dir = Path(args.base_dir)
+        if base_dir.exists():
+            discovered = sorted(base_dir.glob('*/bias_sweep_summary.json'))
+            for item in discovered:
+                item_str = str(item)
+                if item_str not in valid_files:
+                    valid_files.append(item_str)
+
     if len(valid_files) == 0:
         print("ERROR: No summary files found. Run analyze_bias_sweep.py first.")
         sys.exit(1)
-    
+
     print(f"Found {len(valid_files)} bias sweep datasets")
-    
-    output_dir = base_output / "bias_sweep" / "combined"
-    plot_combined_bias_sweeps(valid_files, output_dir=output_dir)
+    plot_combined_bias_sweeps(valid_files, output_dir=Path(args.output_dir), excluded_powers_nw=excluded_powers_nw)

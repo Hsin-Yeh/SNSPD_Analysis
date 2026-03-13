@@ -8,20 +8,22 @@ Based on PicoQuant PHU file format specification.
 import struct
 import os
 import json
+import re
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 from datetime import datetime, timedelta
 from scipy import stats
 from tcspc_config import T_MIN_NS, T_MAX_NS, SIGNAL_WIDTH_NS, FIT_MAX_UW, OUTPUT_DIR_INDIVIDUAL
+from channel_config import load_channel_config
 from tcspc_analysis import (
-    extract_oot_pre_dark_counts,
+    get_oot_regions_ns,
+    extract_oot_dark_counts,
     subtract_dark_counts,
     fit_power_law,
     print_fit_summary,
     print_chi2_explanation,
 )
-from results_generator import write_bias_results, append_to_history_log
 
 def read_phu_file(filepath, verbose=True):
     """Read a .phu file and extract header information and data."""
@@ -245,22 +247,19 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     powers = []
     output_counts = []
     window_counts = []
-    estimated_dark_counts = []  # Dark count estimate from 0-10 ns region
-    estimated_dark_counts_early = []  # Dark count estimate from 0-60 ns region
-    estimated_dark_counts_mid = []    # Dark count estimate from 80-100 ns region
-    estimated_dark_counts_late = []   # Dark count estimate from >100 ns region
+    estimated_dark_counts_early = []
+    estimated_dark_counts_mid = []
+    estimated_dark_counts_late = []
     block_ids = []
     dark_count_rate = None  # For 0µW (dark count)
     
     # Define out-of-time regions
     signal_width_ns = t_max_ns - t_min_ns  # 5.4 ns
     
-    oot_regions = {
-        '0-10ns': (0, 10.0),
-        '0-60ns': (0, 60.0),
-        '80-100ns': (80.0, 100.0),
-        '100-200ns': (100.0, 200.0)
-    }
+    oot_regions = get_oot_regions_ns(t_min_ns, t_max_ns)
+    oot_pre_start, oot_pre_end = oot_regions['oot_pre']
+    oot_mid_start, oot_mid_end = oot_regions['oot_mid']
+    oot_post_start, oot_post_end = oot_regions['oot_post']
     
     for i in range(header.get('HistoResult_NumberOfCurves', 0)):
         block_id = curve_indices.get(i, None)
@@ -275,23 +274,38 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
                     # Calculate count rate in TOA window
                     count_rate = counts_in_window / acq_time_s
                     
-                    # Extract counts from multiple out-of-time regions
-                    for region_name, (t_start, t_end) in oot_regions.items():
-                        oot_bin_min = int(t_start * 1e-9 / resolution_s)
-                        oot_bin_max = int(t_end * 1e-9 / resolution_s)
-                        oot_width = t_end - t_start
-                        
-                        counts_oot = int(np.sum(hist[oot_bin_min:oot_bin_max]))
-                        estimated_dark = (counts_oot / oot_width) * signal_width_ns / acq_time_s
-                        
-                        if region_name == '0-10ns' and block_id != 0:
-                            estimated_dark_counts.append(estimated_dark)
-                        elif region_name == '0-60ns' and block_id != 0:
-                            estimated_dark_counts_early.append(estimated_dark)
-                        elif region_name == '80-100ns' and block_id != 0:
-                            estimated_dark_counts_mid.append(estimated_dark)
-                        elif region_name == '100-200ns' and block_id != 0:
-                            estimated_dark_counts_late.append(estimated_dark)
+                    # Extract counts from TOA-derived out-of-time regions
+                    if block_id != 0:
+                        estimated_dark_counts_early.append(
+                            extract_oot_dark_counts(
+                                hist,
+                                resolution_s,
+                                signal_width_ns,
+                                acq_time_s,
+                                oot_pre_start,
+                                oot_pre_end,
+                            )
+                        )
+                        estimated_dark_counts_mid.append(
+                            extract_oot_dark_counts(
+                                hist,
+                                resolution_s,
+                                signal_width_ns,
+                                acq_time_s,
+                                oot_mid_start,
+                                oot_mid_end,
+                            )
+                        )
+                        estimated_dark_counts_late.append(
+                            extract_oot_dark_counts(
+                                hist,
+                                resolution_s,
+                                signal_width_ns,
+                                acq_time_s,
+                                oot_post_start,
+                                oot_post_end,
+                            )
+                        )
                     
                     # Separate dark count data (0µW at 0 µW)
                     if block_id == 0:
@@ -324,7 +338,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     
     # Handle dark count subtraction using shared function
     print(f"\n=== Dark Count Subtraction ===")
-    print("Using OOT_{mid} (80-100 ns) dark count method")
+    print(f"Using OOT_{{mid}} ({oot_mid_start:.1f}-{oot_mid_end:.1f} ns) dark count method")
     
     # Subtract per-measurement dark counts
     if len(estimated_dark_arr_mid) > 0:
@@ -445,11 +459,11 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             output_base_dir = os.path.join(str(output_dir), 'results')
             os.makedirs(output_base_dir, exist_ok=True)
             
-            # Write results to file
-            write_bias_results(output_base_dir, bias_str, results_dict)
-            append_to_history_log(output_base_dir, bias_str, results_dict)
+            # Write results to file (commented out - results_generator was removed)
+            # write_bias_results(output_base_dir, bias_str, results_dict)
+            # append_to_history_log(output_base_dir, bias_str, results_dict)
             
-            print(f"\n✓ Results saved to {output_base_dir}/")
+            print(f"\n✓ Results directory: {output_base_dir}/")
             
         except Exception as e:
             print(f"Warning: Could not generate result files: {e}")
@@ -524,8 +538,38 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     ax.grid(True, alpha=0.3)
     ax.set_xscale('log')
     ax.set_yscale('log')
-    legend_title = f'{bias_voltage}' if bias_voltage else None
+    sync_label = 'N/A'
+    sync_rates = header.get('HistResDscr_SyncRate', {})
+    if isinstance(sync_rates, dict):
+        sync_values = []
+        for value in sync_rates.values():
+            try:
+                numeric = float(value)
+                if numeric > 0:
+                    sync_values.append(numeric)
+            except Exception:
+                continue
+        if sync_values:
+            sync_rate_hz = float(np.median(sync_values))
+            if sync_rate_hz >= 1e6:
+                sync_label = f'{sync_rate_hz/1e6:.3f}MHz'
+            else:
+                sync_label = f'{sync_rate_hz/1e3:.3f}kHz'
+    if sync_label == 'N/A' and source_file is not None:
+        filename_for_sync = Path(source_file).name
+        sync_match = re.search(r'(\d+(?:\.\d+)?\s*[kKmM]Hz)', filename_for_sync)
+        if sync_match:
+            sync_label = sync_match.group(1).replace(' ', '')
+
+    legend_lines = []
+    if bias_voltage:
+        legend_lines.append(str(bias_voltage))
+    legend_lines.append(f'Sync: {sync_label}')
+    legend_lines.append(f'TOA: {t_min_ns:.1f}-{t_max_ns:.1f} ns')
+    legend_title = '\n'.join(legend_lines)
     ax.legend(loc='upper left', fontsize=10, title=legend_title, title_fontsize=11)
+    ax.text(0.02, 0.98, legend_title, transform=ax.transAxes, va='top', ha='left',
+            fontsize=9, bbox=dict(boxstyle='round', facecolor='white', alpha=0.7))
     
     # Create second figure: Dark count comparison (percentage relative to 0µW)
     fig2, ax2 = plt.subplots(1, 1, figsize=(8, 6))
@@ -685,7 +729,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             ecolor='green',
             elinewidth=1.0,
             capsize=2,
-            label=r'OOT$_{pre}$ (0-60ns) sub',
+            label=fr'OOT$_{{pre}}$ ({oot_pre_start:.0f}-{oot_pre_end:.0f}ns) sub',
             zorder=3,
         )
         ax3.errorbar(
@@ -701,7 +745,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             ecolor='orange',
             elinewidth=1.0,
             capsize=2,
-            label=r'OOT$_{mid}$ (80-100ns) sub',
+            label=fr'OOT$_{{mid}}$ ({oot_mid_start:.0f}-{oot_mid_end:.0f}ns) sub',
             zorder=4,
         )
         ax3.errorbar(
@@ -717,7 +761,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             ecolor='purple',
             elinewidth=1.0,
             capsize=2,
-            label=r'OOT$_{post}$ (100-200ns) sub',
+            label=fr'OOT$_{{post}}$ ({oot_post_start:.0f}-{oot_post_end:.0f}ns) sub',
             zorder=5,
         )
         
@@ -728,16 +772,14 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             ax3.plot(powers_lowp, fit_block0, 'b-', linewidth=3, 
                      label=f'0µW: n={slope_block0:.3f}±{std_err_block0:.3f}, χ²/ndf={chi2_ndf_block0:.3f}')
         ax3.plot(powers_lowp, fit_oot_0_60, 'green', linewidth=2.5, linestyle='-.', alpha=0.8,
-             label=fr'OOT$_{{pre}}$ (0-60ns): n={slope_oot_0_60:.3f}±{std_err_oot_0_60:.3f}, χ²/ndf={chi2_ndf_oot_0_60:.3f}')
+             label=fr'OOT$_{{pre}}$ ({oot_pre_start:.0f}-{oot_pre_end:.0f}ns): n={slope_oot_0_60:.3f}±{std_err_oot_0_60:.3f}, χ²/ndf={chi2_ndf_oot_0_60:.3f}')
         ax3.plot(powers_lowp, fit_oot_mid, 'orange', linewidth=2.5, linestyle=(0, (3, 1, 1, 1)), alpha=0.8,
-             label=fr'OOT$_{{mid}}$ (80-100ns): n={slope_oot_mid:.3f}±{std_err_oot_mid:.3f}, χ²/ndf={chi2_ndf_oot_mid:.3f}')
+             label=fr'OOT$_{{mid}}$ ({oot_mid_start:.0f}-{oot_mid_end:.0f}ns): n={slope_oot_mid:.3f}±{std_err_oot_mid:.3f}, χ²/ndf={chi2_ndf_oot_mid:.3f}')
         ax3.plot(powers_lowp, fit_oot_late, 'purple', linewidth=2.5, linestyle=':', alpha=0.8,
-             label=fr'OOT$_{{post}}$ (100-200ns): n={slope_oot_late:.3f}±{std_err_oot_late:.3f}, χ²/ndf={chi2_ndf_oot_late:.3f}')
+             label=fr'OOT$_{{post}}$ ({oot_post_start:.0f}-{oot_post_end:.0f}ns): n={slope_oot_late:.3f}±{std_err_oot_late:.3f}, χ²/ndf={chi2_ndf_oot_late:.3f}')
         
         ax3.set_xlabel('Laser Power (µW)', fontsize=13)
         ax3.set_ylabel('Count Rate (cts/s)', fontsize=13)
-        ax3.set_title(f'Dark Count Subtraction Comparison\n(Low-Power Region: < {FIT_MAX_UW:.2e} µW)', 
-                  fontsize=13, weight='bold')
         ax3.grid(True, alpha=0.3)
         ax3.set_xscale('log')
         ax3.set_yscale('log')
@@ -769,7 +811,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
         ax4.text(0.98, 0.95, f'{bias_voltage}', transform=ax4.transAxes, fontsize=12, weight='bold',
                  verticalalignment='top', horizontalalignment='right')
     
-    print(f"\nRegion 1: 0-60 ns (broad pre-signal baseline)")
+    print(f"\nRegion 1: {oot_pre_start:.1f}-{oot_pre_end:.1f} ns (OOT_pre)")
     print(f"  Mean: {np.mean(oot_0_60):.2f} cts/s")
     print(f"  Std Dev: {np.std(oot_0_60):.2f} cts/s")
     print(f"  Min: {np.min(oot_0_60):.2f} cts/s")
@@ -778,7 +820,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     if dark_count_rate is not None:
         print(f"\n0µW baseline (0 µW): {dark_count_rate:.2f} cts/s")
         print(f"\nComparison vs 0µW:")
-        print(f"  0-60 ns:   {np.mean(oot_0_60) - dark_count_rate:+.2f} cts/s ({100*(np.mean(oot_0_60) - dark_count_rate)/dark_count_rate:+.1f}%)")
+        print(f"  OOT_pre:   {np.mean(oot_0_60) - dark_count_rate:+.2f} cts/s ({100*(np.mean(oot_0_60) - dark_count_rate)/dark_count_rate:+.1f}%)")
         print(f"\n0µW baseline (0 µW): {dark_count_rate:.2f} cts/s")
         mean_diff = np.mean(estimated_dark_arr_early) - dark_count_rate
         mean_pct = 100 * mean_diff / dark_count_rate
@@ -805,20 +847,20 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     plt.tight_layout()
     
     # Create fifth figure: Histograms for selected power levels in signal region
-    # Select up to 25 power levels evenly distributed
+    # Select up to 64 power levels evenly distributed
     power_indices_to_plot = []
     if len(powers_arr) > 0:
-        if len(powers_arr) <= 25:
-            # If we have 25 or fewer points, show all
+        if len(powers_arr) <= 64:
+            # If we have 64 or fewer points, show all
             power_indices_to_plot = list(range(len(powers_arr)))
         else:
-            # Select 25 evenly distributed indices
-            power_indices_to_plot = np.linspace(0, len(powers_arr) - 1, 25, dtype=int).tolist()
+            # Select 64 evenly distributed indices
+            power_indices_to_plot = np.linspace(0, len(powers_arr) - 1, 64, dtype=int).tolist()
     
     if power_indices_to_plot:
         num_subplots = len(power_indices_to_plot)
         # Use 5 columns, calculate rows needed
-        ncols = 5
+        ncols = 8
         nrows = (num_subplots + ncols - 1) // ncols
         fig5, axes5 = plt.subplots(nrows, ncols, figsize=(4*ncols, 3*nrows))
         
@@ -853,7 +895,6 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
                 ax.set_xlabel('Time (ns)', fontsize=9)
                 if ax_idx % ncols == 0:
                     ax.set_ylabel('Counts', fontsize=9)
-                ax.set_title(f'{power_val:.2e} µW', fontsize=10, weight='bold')
                 ax.grid(True, alpha=0.3)
                 ax.tick_params(labelsize=8)
         
@@ -861,7 +902,6 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
         for ax_idx in range(len(power_indices_to_plot), len(axes5_flat)):
             axes5_flat[ax_idx].set_visible(False)
         
-        fig5.suptitle(f'Time-of-Arrival Histograms - Signal Region (Bias: {bias_voltage})', fontsize=13, weight='bold', y=1.00)
         plt.tight_layout()
     
     # Save figures
@@ -923,9 +963,14 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
                 'width': _safe_float(signal_width_ns),
             },
             'dark_subtraction': {
-                'method': 'OOT_pre per_measurement',
+                'method': 'OOT_mid per_measurement',
                 'dark_count_rate_used': _safe_float(dark_count_rate_used) if dark_count_rate_used is not None else None,
                 'dark_count_rate_block0': _safe_float(dark_count_rate) if dark_count_rate is not None else None,
+                'oot_regions_ns': {
+                    'oot_pre': [_safe_float(oot_pre_start), _safe_float(oot_pre_end)],
+                    'oot_mid': [_safe_float(oot_mid_start), _safe_float(oot_mid_end)],
+                    'oot_post': [_safe_float(oot_post_start), _safe_float(oot_post_end)],
+                },
             },
             'fit': {
                 'slope': _safe_float(slope),
@@ -1000,7 +1045,7 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     print(f"\n=== DARK COUNT ANALYSIS SUMMARY ===")
     print(f"TOA window: {t_min_ns:.1f}-{t_max_ns:.1f} ns ({signal_width_ns:.1f} ns width)")
     print(f"Fit range: 0 - {FIT_MAX_UW:.2e} µW ({np.sum(fit_mask)} points)")
-    print("\nRegion 1: OOT_{pre} (0-60 ns)")
+    print(f"\nRegion 1: OOT_{{pre}} ({oot_pre_start:.1f}-{oot_pre_end:.1f} ns)")
     print(f"  Mean: {np.mean(oot_0_60):.2f} cts/s")
     if dark_count_rate is not None:
         print(f"  Deviation from 0µW: {100*(np.mean(oot_0_60) - dark_count_rate)/dark_count_rate:+.1f}%")
@@ -1015,9 +1060,9 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     print(f"OOT_{{mid}} subtract:      n = {slope_oot_mid:.4f} ± {std_err_oot_mid:.4f}, chi^2/ndf = {chi2_ndf_oot_mid:.4f} [MAIN FIT - matches combined plot]")
     print(f"OOT_{{post}} subtract:     n = {slope_oot_late:.4f} ± {std_err_oot_late:.4f}, chi^2/ndf = {chi2_ndf_oot_late:.4f}")
     print(f"\nNote: All OOT methods scale their respective time windows to the {signal_width_ns:.1f} ns TOA window")
-    print(f"  OOT_{{pre}} (0-60 ns)    -> 60 ns scaled to {signal_width_ns:.1f} ns")
-    print(f"  OOT_{{mid}} (80-100 ns)  -> 20 ns scaled to {signal_width_ns:.1f} ns")
-    print(f"  OOT_{{post}} (100-200 ns) -> 100 ns scaled to {signal_width_ns:.1f} ns")
+    print(f"  OOT_{{pre}} ({oot_pre_start:.1f}-{oot_pre_end:.1f} ns) -> {(oot_pre_end-oot_pre_start):.1f} ns scaled to {signal_width_ns:.1f} ns")
+    print(f"  OOT_{{mid}} ({oot_mid_start:.1f}-{oot_mid_end:.1f} ns) -> {(oot_mid_end-oot_mid_start):.1f} ns scaled to {signal_width_ns:.1f} ns")
+    print(f"  OOT_{{post}} ({oot_post_start:.1f}-{oot_post_end:.1f} ns) -> {(oot_post_end-oot_post_start):.1f} ns scaled to {signal_width_ns:.1f} ns")
     print(f"\nMain analysis uses: OOT_{{mid}} per-measurement subtraction (chi^2/ndf = {chi2_ndf_oot_mid:.4f})")
     print(f"This comparison figure shows alternative methods for reference")
     
@@ -1131,6 +1176,17 @@ def main():
     
     # Parse output directory parameter
     custom_output_dir = None
+    channel_label = None
+    time_window_ns = (T_MIN_NS, T_MAX_NS)
+
+    if '--channel' in sys.argv:
+        idx = sys.argv.index('--channel')
+        if idx + 1 < len(sys.argv):
+            channel_label = sys.argv[idx + 1]
+            channel_config = load_channel_config(channel_label)
+            config_window = channel_config.get('time_window_ns', [T_MIN_NS, T_MAX_NS])
+            time_window_ns = (float(config_window[0]), float(config_window[1]))
+
     if '--output-dir' in sys.argv:
         idx = sys.argv.index('--output-dir')
         if idx + 1 < len(sys.argv):
@@ -1249,11 +1305,6 @@ def main():
 
         ax_full.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
         ax_full.set_ylabel('Counts', fontsize=12)
-        ax_full.set_title(
-            f'TCSPC Histograms (Full TOA Range: {full_start_ns:.1f}-{full_end_ns:.1f} ns)',
-            fontsize=14,
-            weight='bold',
-        )
         ax_full.grid(True, alpha=0.3)
         ax_full.legend(loc='upper right', fontsize=7, ncol=2)
 
@@ -1285,11 +1336,6 @@ def main():
 
         ax_full_log.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
         ax_full_log.set_ylabel('Counts', fontsize=12)
-        ax_full_log.set_title(
-            f'TCSPC Histograms - Log Scale (Full TOA Range: {full_start_ns:.1f}-{full_end_ns:.1f} ns)',
-            fontsize=14,
-            weight='bold',
-        )
         ax_full_log.set_yscale('log')
         ax_full_log.grid(True, alpha=0.3, which='both')
         ax_full_log.legend(loc='upper right', fontsize=7, ncol=2)
@@ -1303,7 +1349,7 @@ def main():
         plt.close(fig_full)
 
         # Define signal region (time window cut)
-        t_min_ns, t_max_ns = 75.0, 79.0
+        t_min_ns, t_max_ns = time_window_ns
         bin_min = int(t_min_ns * 1e-9 / resolution)
         bin_max = int(t_max_ns * 1e-9 / resolution)
         
@@ -1344,7 +1390,6 @@ def main():
         
         ax.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
         ax.set_ylabel('Counts', fontsize=12)
-        ax.set_title(f'TCSPC Histograms (TOA window: {t_min_ns:.1f}-{t_max_ns:.1f} ns)', fontsize=14, weight='bold')
         ax.grid(True, alpha=0.3)
         ax.legend(loc='upper right', fontsize=7, ncol=2)
         
@@ -1390,7 +1435,6 @@ def main():
         
         ax_log.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
         ax_log.set_ylabel('Counts', fontsize=12)
-        ax_log.set_title(f'TCSPC Histograms - Log Scale (TOA window: {t_min_ns:.1f}-{t_max_ns:.1f} ns)', fontsize=14, weight='bold')
         ax_log.set_yscale('log')
         ax_log.grid(True, alpha=0.3, which='both')
         ax_log.legend(loc='upper right', fontsize=7, ncol=2)
@@ -1415,7 +1459,7 @@ def main():
                 histograms,
                 power_data_for_plot,
                 plot_output_dir,
-                time_window_ns=(T_MIN_NS, T_MAX_NS),
+                time_window_ns=time_window_ns,
                 bias_voltage=bias_voltage,
                 block0_ref_file=block0_ref_file,
                 block0_ref_block=block0_ref_block,

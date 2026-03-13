@@ -18,8 +18,50 @@ import json
 import sys
 import re
 
-from tcspc_analysis import extract_oot_mid_dark_counts, subtract_dark_counts
+TCSPC_ROOT = Path(__file__).resolve().parent.parent
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from tcspc_analysis import extract_oot_mid_dark_counts, subtract_dark_counts, get_oot_regions_ns
 from tcspc_config import OUTPUT_DIR_BIAS_SWEEP, T_MIN_NS, T_MAX_NS
+from channel_config import load_channel_config
+
+
+def parse_sync_rate_from_filename_hz(filename: str):
+    match = re.search(r'(\d+(?:\.\d+)?)([kKmM])Hz', filename)
+    if not match:
+        return None
+    value = float(match.group(1))
+    unit = match.group(2).lower()
+    return value * (1e3 if unit == 'k' else 1e6)
+
+
+def get_curve_sync_rate_hz(header, curve_idx, filename, channel_config):
+    sync_rates = header.get('HistResDscr_SyncRate', {})
+    if isinstance(sync_rates, dict):
+        rate = sync_rates.get(curve_idx, None)
+        if rate is not None:
+            try:
+                rate = float(rate)
+                if rate > 0:
+                    return rate
+            except Exception:
+                pass
+
+    rate = parse_sync_rate_from_filename_hz(filename)
+    if rate is not None and rate > 0:
+        return rate
+
+    config_rate = channel_config.get('sync_rate_hz', None) if channel_config else None
+    if config_rate is not None:
+        try:
+            config_rate = float(config_rate)
+            if config_rate > 0:
+                return config_rate
+        except Exception:
+            pass
+
+    return None
 
 
 def read_phu_file_simple(filepath):
@@ -108,7 +150,7 @@ def read_phu_file_simple(filepath):
     return header, histograms
 
 
-def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
+def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_config=None):
     """
     Analyze SNSPD response vs bias voltage.
     
@@ -171,6 +213,9 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     signal_width_ns = t_max_ns - t_min_ns
     
     print(f"TOA window: {t_min_ns:.1f}-{t_max_ns:.1f} ns (width: {signal_width_ns:.1f} ns)")
+    oot_regions = get_oot_regions_ns(t_min_ns, t_max_ns)
+    oot_mid_start, oot_mid_end = oot_regions['oot_mid']
+    print(f"OOT_mid window: {oot_mid_start:.1f}-{oot_mid_end:.1f} ns")
     print(f"Acquisition time: {acq_time_s:.3f} s")
     print(f"Resolution: {resolution_s*1e12:.1f} ps\n")
     
@@ -178,6 +223,8 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     bias_voltages = []
     count_rates = []
     dark_estimates = []
+    continuous_rates = []
+    continuous_full_cycle_rates = []
     
     num_curves = header.get('HistoResult_NumberOfCurves', 0)
     curve_indices = header.get('HistResDscr_CurveIndex', {})
@@ -197,6 +244,23 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
             continue
         
         hist = histograms[block_idx]
+        continuous_rate = float(np.sum(hist) / acq_time_s)
+
+        sync_rate_hz = get_curve_sync_rate_hz(header, block_idx, filename, channel_config)
+        capture_window_ns_cfg = None
+        if channel_config:
+            capture_window_ns_cfg = channel_config.get('histogram_capture_window_ns', None)
+        if capture_window_ns_cfg is not None:
+            capture_window_ns = float(capture_window_ns_cfg)
+        else:
+            capture_window_ns = float(len(hist) * resolution_s * 1e9)
+
+        if sync_rate_hz and sync_rate_hz > 0 and capture_window_ns > 0:
+            sync_period_ns = 1e9 / sync_rate_hz
+            duty_fraction = min(max(capture_window_ns / sync_period_ns, 1e-9), 1.0)
+            continuous_full_cycle_rate = continuous_rate / duty_fraction
+        else:
+            continuous_full_cycle_rate = continuous_rate
         
         # Extract signal counts
         if bin_max <= len(hist):
@@ -205,11 +269,11 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
         else:
             signal_rate = 0
         
-        # Use shared function to extract dark counts from OOT_mid region (80-100 ns)
+        # Use shared function to extract dark counts from OOT_mid region derived from TOA cut
         dark_counts_per_measurement = extract_oot_mid_dark_counts(
-            hist, resolution_s, signal_width_ns, acq_time_s
+            hist, resolution_s, signal_width_ns, acq_time_s, t_max_ns=t_max_ns
         )
-        dark_rate = dark_counts_per_measurement / acq_time_s
+        dark_rate = dark_counts_per_measurement
         
         # For dark count file (0 nW), the signal IS the dark count
         if laser_power_nW == 0:
@@ -221,6 +285,8 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
         bias_voltages.append(bias_mV)
         count_rates.append(net_rate)
         dark_estimates.append(dark_rate)
+        continuous_rates.append(continuous_rate)
+        continuous_full_cycle_rates.append(float(continuous_full_cycle_rate))
         
         print(f"{block_idx:<6} {bias_mV:<12.0f} {signal_rate:<16.2f} {dark_rate:<18.2f} {net_rate:<16.2f}")
     
@@ -230,6 +296,8 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     bias_arr = np.array(bias_voltages, dtype=np.float32)
     counts_arr = np.array(count_rates, dtype=np.float32)
     dark_arr = np.array(dark_estimates, dtype=np.float32)
+    continuous_arr = np.array(continuous_rates, dtype=np.float32)
+    continuous_full_cycle_arr = np.array(continuous_full_cycle_rates, dtype=np.float32)
     
     # For dark count file, use dark_arr as the main count rate
     if laser_power_nW == 0:
@@ -260,22 +328,6 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     ax1.set_xlabel('Bias Voltage (mV)', fontsize=12)
     ax1.set_ylabel(f'Normalized Count Rate (arb. units)', fontsize=12)
     
-    # Build title based on available info
-    title_parts = ['Count vs Bias Voltage (Normalized)']
-    subtitle_parts = []
-    if laser_power_nW > 0:
-        subtitle_parts.append(f'{laser_power_nW:.0f} nW')
-    else:
-        subtitle_parts.append('Dark (0 nW)')
-    if laser_angle_deg is not None:
-        subtitle_parts.append(f'{laser_angle_deg}°')
-    
-    if subtitle_parts:
-        title = '\n'.join([title_parts[0], f"({', '.join(subtitle_parts)})"])
-    else:
-        title = title_parts[0]
-    
-    ax1.set_title(title, fontsize=13, weight='bold')
     ax1.grid(True, alpha=0.3)
     ax1.legend(fontsize=11)
     ax1.set_ylim([-0.05, 1.15])
@@ -295,7 +347,6 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     
     ax2a.set_xlabel('Bias Voltage (mV)', fontsize=11)
     ax2a.set_ylabel('Normalized Count Rate', fontsize=11)
-    ax2a.set_title('Signal Breakdown (Normalized)', fontsize=12, weight='bold')
     ax2a.legend(fontsize=10)
     ax2a.grid(True, alpha=0.3, axis='y')
     
@@ -310,7 +361,6 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     
     ax2b.set_xlabel('Bias Voltage (mV)', fontsize=11)
     ax2b.set_ylabel('Dark Fraction (%)', fontsize=11)
-    ax2b.set_title('Dark Count Contribution', fontsize=12, weight='bold')
     ax2b.grid(True, alpha=0.3)
     ax2b.legend(fontsize=10)
     ax2b.set_ylim([0, max(dark_fraction * 100) * 1.2])
@@ -358,22 +408,6 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
     ax3.set_xlabel('Bias Voltage (mV)', fontsize=12)
     ax3.set_ylabel('Normalized Count Rate [log scale]', fontsize=12)
     
-    # Build title
-    title_parts = ['SNSPD vs Bias - Log Scale (Normalized)']
-    subtitle_parts = []
-    if laser_power_nW > 0:
-        subtitle_parts.append(f'{laser_power_nW:.0f} nW')
-    else:
-        subtitle_parts.append('Dark (0 nW)')
-    if laser_angle_deg is not None:
-        subtitle_parts.append(f'{laser_angle_deg}°')
-    
-    if subtitle_parts:
-        title = '\n'.join([title_parts[0], f"({', '.join(subtitle_parts)})"])
-    else:
-        title = title_parts[0]
-    
-    ax3.set_title(title, fontsize=13, weight='bold')
     ax3.grid(True, alpha=0.3, which='both')
     ax3.legend(fontsize=11)
     
@@ -388,12 +422,19 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None):
         'laser_power_nW': laser_power_nW,
         'laser_angle_deg': laser_angle_deg,
         'signal_window_ns': [t_min_ns, t_max_ns],
+        'oot_regions_ns': {
+            'oot_pre': [float(oot_regions['oot_pre'][0]), float(oot_regions['oot_pre'][1])],
+            'oot_mid': [float(oot_regions['oot_mid'][0]), float(oot_regions['oot_mid'][1])],
+            'oot_post': [float(oot_regions['oot_post'][0]), float(oot_regions['oot_post'][1])],
+        },
         'acquisition_time_s': acq_time_s,
         'saturation_count_rate_cts_s': float(max_count),
         'bias_voltages_mV': bias_voltages,
         'signal_rates_cts_s': [float(r) for r in counts_arr],
         'signal_rates_normalized': [float(r) for r in counts_arr_normalized],
         'dark_rates_cts_s': [float(d) for d in dark_arr],
+        'continuous_rates_cts_s': [float(r) for r in continuous_arr],
+        'continuous_rates_full_cycle_cts_s': [float(r) for r in continuous_full_cycle_arr],
         'dark_rates_normalized': [float(d) for d in dark_arr_normalized],
         'max_output_rate_cts_s': float(np.max(counts_arr)),
         'output_files': [
@@ -418,10 +459,20 @@ if __name__ == '__main__':
     
     filepath = sys.argv[1]
     output_dir = None
+    time_window_ns = None
+
+    channel_config = None
+    if '--channel' in sys.argv:
+        idx = sys.argv.index('--channel')
+        if idx + 1 < len(sys.argv):
+            channel_label = sys.argv[idx + 1]
+            channel_config = load_channel_config(channel_label)
+            config_window = channel_config.get('time_window_ns', [T_MIN_NS, T_MAX_NS])
+            time_window_ns = (float(config_window[0]), float(config_window[1]))
     
     if '--output-dir' in sys.argv:
         idx = sys.argv.index('--output-dir')
         if idx + 1 < len(sys.argv):
             output_dir = sys.argv[idx + 1]
     
-    analyze_bias_sweep(filepath, output_dir=output_dir)
+    analyze_bias_sweep(filepath, time_window_ns=time_window_ns, output_dir=output_dir, channel_config=channel_config)

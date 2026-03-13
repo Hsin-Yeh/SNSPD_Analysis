@@ -436,13 +436,6 @@ def plot_simple_histogram(hist, resolution_s, t_min_ns, t_max_ns, power_uw, outp
     ax.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=13, weight='bold')
     ax.set_ylabel('Counts', fontsize=13, weight='bold')
     
-    title = f'TOA Histogram - Power: {power_uw:.4f} µW'
-    if block_id is not None:
-        title += f' (Block {block_id})'
-    if acq_time_s is not None:
-        title += f'\nAcquisition time: {acq_time_s:.1f} s'
-    ax.set_title(title, fontsize=14, weight='bold')
-    
     # Add grid
     ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
     
@@ -571,7 +564,6 @@ def plot_separated_histograms(hist, resolution_s, t_min_ns, t_max_ns, power_uw, 
                label=f'Cut at {cut_time_ns:.2f} ns', alpha=0.7)
     ax.set_xlabel('TOA (ns)', fontsize=12, weight='bold')
     ax.set_ylabel('Counts', fontsize=12, weight='bold')
-    ax.set_title(f'Full Histogram with Cut Line', fontsize=13, weight='bold')
     ax.legend(fontsize=10)
     ax.grid(True, alpha=0.3)
     
@@ -594,8 +586,6 @@ def plot_separated_histograms(hist, resolution_s, t_min_ns, t_max_ns, power_uw, 
     counts_before = int(np.sum(hist_before))
     ax.set_xlabel('TOA (ns)', fontsize=12, weight='bold')
     ax.set_ylabel('Counts', fontsize=12, weight='bold')
-    ax.set_title(f'Before Cut (TOA < {cut_time_ns:.2f} ns): {counts_before:,} counts - Main Peak', 
-                 fontsize=13, weight='bold')
     ax.grid(True, alpha=0.3)
     
     # Plot 3: After cut with photon number peaks marked
@@ -616,13 +606,7 @@ def plot_separated_histograms(hist, resolution_s, t_min_ns, t_max_ns, power_uw, 
     counts_after = int(np.sum(hist_after))
     ax.set_xlabel('TOA (ns)', fontsize=12, weight='bold')
     ax.set_ylabel('Counts', fontsize=12, weight='bold')
-    ax.set_title(f'After Cut (TOA >= {cut_time_ns:.2f} ns): {counts_after:,} counts - Shifted Peak', 
-                 fontsize=13, weight='bold')
     ax.grid(True, alpha=0.3)
-    
-    # Main title
-    fig.suptitle(f'TOA Histogram Separated at {cut_time_ns:.2f} ns - Power: {power_uw:.4f} µW', 
-                 fontsize=14, weight='bold', y=0.995)
     
     plt.tight_layout()
     
@@ -702,7 +686,6 @@ def plot_histogram_with_fits(hist, resolution_s, peak_analysis, power_uw, output
     
     ax1.set_xlabel('Time (ns)', fontsize=12)
     ax1.set_ylabel('Counts', fontsize=12)
-    ax1.set_title(f'Photon Number Peak Fitting - Power: {power_uw:.3f} µW', fontsize=14, weight='bold')
     ax1.legend(loc='upper right', fontsize=9)
     ax1.grid(True, alpha=0.3)
     
@@ -712,7 +695,6 @@ def plot_histogram_with_fits(hist, resolution_s, peak_analysis, power_uw, output
     ax2.axhline(0, color='red', linestyle='--', linewidth=1)
     ax2.set_xlabel('Time (ns)', fontsize=12)
     ax2.set_ylabel('Residuals', fontsize=12)
-    ax2.set_title('Fit Residuals', fontsize=12, weight='bold')
     ax2.grid(True, alpha=0.3)
     
     plt.tight_layout()

@@ -1,0 +1,12 @@
+{
+  "time_window_ns": [75.0, 79.0],
+  "cut_time_ns": 76.2,
+  "tail_cut_ns": 75.7,
+  "tail_cut_ns_high_block": 75.75,
+  "tail_cut_block_threshold": 160,
+  "plot_max_ns": 76.0,
+  "max_block_id": 166,
+  "r_squared_min": 0.95,
+  "mean_tolerance_fraction": 0.001,
+  "sigma_tolerance_fraction": 0.10
+}

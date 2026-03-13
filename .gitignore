@@ -36,6 +36,19 @@ SNSPD_Laser_measurements/old/plots/
 output/
 plots/
 
+# Generated TCSPC report/data artifacts (script outputs)
+**/analysis_report.html
+**/fitting_results_report.html
+**/fit_results.html
+**/analysis_summary.json
+**/fit_results_summary.json
+**/poisson_analysis.json
+**/poisson_analysis.txt
+**/summary.json
+**/results/*.json
+**/results/*.txt
+**/logs/
+
 # Design folder - ignore all except .ipynb files
 Design/*
 !Design/*.ipynb

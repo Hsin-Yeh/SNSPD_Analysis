@@ -8,7 +8,37 @@ import numpy as np
 from scipy import stats
 
 
-def extract_oot_pre_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s):
+def get_oot_regions_ns(t_min_ns, t_max_ns):
+    """Return standard OOT regions derived from the TOA signal window."""
+    pre_end = max(0.0, float(t_min_ns))
+    mid_start = min(200.0, max(0.0, float(t_max_ns) + 1.0))
+    mid_end = min(200.0, mid_start + 20.0)
+    post_start = min(200.0, mid_start + 40.0)
+    post_end = 200.0
+
+    return {
+        'oot_pre': (0.0, pre_end),
+        'oot_mid': (mid_start, mid_end),
+        'oot_post': (post_start, post_end),
+    }
+
+
+def extract_oot_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s, t_start_ns, t_end_ns):
+    """Extract OOT dark count rate scaled to the signal-window width."""
+    t_start = max(0.0, float(t_start_ns))
+    t_end = min(200.0, float(t_end_ns))
+    oot_width = t_end - t_start
+
+    if oot_width <= 0:
+        return 0.0
+
+    oot_bin_min = int(t_start * 1e-9 / resolution_s)
+    oot_bin_max = int(t_end * 1e-9 / resolution_s)
+    counts_oot = int(np.sum(hist[oot_bin_min:oot_bin_max]))
+    return (counts_oot / oot_width) * signal_width_ns / acq_time_s
+
+
+def extract_oot_pre_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s, t_min_ns=60.0):
     """
     Extract OOT_pre (0-60 ns) dark count for a single measurement.
     
@@ -28,19 +58,19 @@ def extract_oot_pre_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s)
     float
         OOT_pre dark count rate (counts/s)
     """
-    oot_bin_min = int(0 * 1e-9 / resolution_s)
-    oot_bin_max = int(60.0 * 1e-9 / resolution_s)
-    oot_width = 60.0  # ns
-    
-    counts_oot = int(np.sum(hist[oot_bin_min:oot_bin_max]))
-    oot_pre_dark = (counts_oot / oot_width) * signal_width_ns / acq_time_s
-    
-    return oot_pre_dark
+    return extract_oot_dark_counts(
+        hist,
+        resolution_s,
+        signal_width_ns,
+        acq_time_s,
+        0.0,
+        float(t_min_ns),
+    )
 
 
-def extract_oot_mid_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s):
+def extract_oot_mid_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s, t_max_ns=80.0):
     """
-    Extract OOT_mid (80-100 ns) dark count for a single measurement.
+    Extract OOT_mid (t_max+1 to t_max+21 ns) dark count for a single measurement.
     
     Parameters:
     -----------
@@ -58,14 +88,16 @@ def extract_oot_mid_dark_counts(hist, resolution_s, signal_width_ns, acq_time_s)
     float
         OOT_mid dark count rate (counts/s)
     """
-    oot_bin_min = int(80.0 * 1e-9 / resolution_s)
-    oot_bin_max = int(100.0 * 1e-9 / resolution_s)
-    oot_width = 20.0  # ns
-    
-    counts_oot = int(np.sum(hist[oot_bin_min:oot_bin_max]))
-    oot_mid_dark = (counts_oot / oot_width) * signal_width_ns / acq_time_s
-    
-    return oot_mid_dark
+    start = float(t_max_ns) + 1.0
+    end = start + 20.0
+    return extract_oot_dark_counts(
+        hist,
+        resolution_s,
+        signal_width_ns,
+        acq_time_s,
+        start,
+        end,
+    )
 
 
 def subtract_dark_counts(counts_arr, dark_counts_arr, method='per_measurement'):
@@ -194,7 +226,7 @@ def print_fit_summary(slope, std_err, chi2_ndf, intercept, dark_count_rate=None)
     """
     print(f"\n=== Fit Results ===")
     if dark_count_rate is not None:
-        print(f"Dark count (OOT_pre): {dark_count_rate:.2f} cts/s")
+        print(f"Dark count (OOT): {dark_count_rate:.2f} cts/s")
     print(f"Power law exponent: n = {slope:.4f} ± {std_err:.4f}")
     print(f"Chi²/ndf: {chi2_ndf:.4f}")
     print(f"Fit equation: Count Rate = {10**intercept:.2f} × Power^{slope:.4f}")

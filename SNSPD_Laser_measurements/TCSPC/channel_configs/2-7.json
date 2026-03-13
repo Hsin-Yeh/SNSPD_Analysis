@@ -1,0 +1,9 @@
+{
+  "bias_sweep_excluded_powers_nW": [9870],
+  "sync_rate_hz": 500000,
+  "histogram_capture_window_ns": 200.0,
+  "report_r_squared_min": 0.95,
+  "tail_cut_ns": 75.7,
+  "tail_cut_ns_high_block": 75.75,
+  "tail_cut_block_threshold": 160
+}

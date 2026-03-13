@@ -48,8 +48,6 @@ for i in range(4):
 
 ax.set_xlabel('Optical Power (µW)', fontsize=13, weight='bold')
 ax.set_ylabel('Peak Amplitude (counts)', fontsize=13, weight='bold')
-ax.set_title('Photon Number Peak Amplitudes vs Power\n(Blocks 120-160)', 
-             fontsize=14, weight='bold')
 ax.legend(fontsize=12, loc='best')
 ax.grid(True, alpha=0.3)
 ax.set_xscale('log')
@@ -74,8 +72,6 @@ for i in range(4):
 
 ax2.set_xlabel('Optical Power (µW)', fontsize=13, weight='bold')
 ax2.set_ylabel('Probability P(n)', fontsize=13, weight='bold')
-ax2.set_title('Photon Number Probability vs Power\n(Blocks 120-160)', 
-             fontsize=14, weight='bold')
 ax2.legend(fontsize=12, loc='best')
 ax2.grid(True, alpha=0.3)
 ax2.set_xscale('log')
@@ -175,8 +171,6 @@ if len(poisson_powers_list) > 2:
 
 ax3.set_xlabel('Optical Power (µW)', fontsize=13, weight='bold')
 ax3.set_ylabel('Estimated Poisson Mean (λ)', fontsize=13, weight='bold')
-ax3.set_title('Estimated Photon Mean vs Power\n(Blocks 120-160)', 
-             fontsize=14, weight='bold')
 ax3.legend(fontsize=11, loc='best')
 ax3.grid(True, alpha=0.3)
 
@@ -238,7 +232,6 @@ for idx, block_id in enumerate(selected_blocks):
     
     ax.set_xlabel('Photon Number n', fontsize=11, weight='bold')
     ax.set_ylabel('Probability P(n)', fontsize=11, weight='bold')
-    ax.set_title(f'Block {block_id} @ {power:.2f} µW', fontsize=12, weight='bold')
     ax.set_xticks(x)
     ax.set_xticklabels(photon_numbers)
     ax.legend(fontsize=10)
@@ -254,8 +247,6 @@ for idx, block_id in enumerate(selected_blocks):
         ax.text(bar.get_x() + bar.get_width()/2., height,
                 f'{height:.3f}', ha='center', va='bottom', fontsize=8)
 
-plt.suptitle('Observed vs Poisson-Predicted Photon Number Probabilities\n(Validation of λ Estimation)', 
-             fontsize=14, weight='bold', y=0.995)
 plt.tight_layout()
 
 output_file4 = output_dir / 'poisson_validation_120-160.png'

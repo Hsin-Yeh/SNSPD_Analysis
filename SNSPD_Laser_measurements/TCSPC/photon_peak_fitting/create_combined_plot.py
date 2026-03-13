@@ -4,11 +4,19 @@ Create combined plots by reading per-bias JSON summaries.
 """
 
 import json
+import argparse
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
+import sys
+import re
 
-from tcspc_config import OUTPUT_DIR_COMBINED, OUTPUT_DIR_POWER_SWEEP, AUTO_COLORS, AUTO_MARKERS
+TCSPC_ROOT = Path('/Users/ya/Documents/Projects/SNSPD/SNSPD_Analysis/SNSPD_Laser_measurements/TCSPC')
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from tcspc_config import AUTO_COLORS, AUTO_MARKERS
+from channel_layout import channel_power_sweep_root
 
 
 def discover_json_files(base_dir: Path):
@@ -40,13 +48,32 @@ def load_json_data(json_files):
     return all_data
 
 
+def parse_sync_rate_label(data: dict):
+    candidates = [
+        data.get('measurement'),
+        data.get('source_file'),
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        match = re.search(r'(\d+(?:\.\d+)?\s*[kKmM]Hz)', str(candidate))
+        if match:
+            return match.group(1).replace(' ', '')
+    return 'N/A'
+
+
 def main():
-    output_dir = OUTPUT_DIR_COMBINED
+    parser = argparse.ArgumentParser(description='Create combined power sweep plots for one channel')
+    parser.add_argument('--channel', required=True, help='Channel label (e.g., 2-7, 1-8)')
+    args = parser.parse_args()
+
+    power_root = channel_power_sweep_root(args.channel)
+    output_dir = power_root / 'combined'
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    json_files = discover_json_files(OUTPUT_DIR_POWER_SWEEP)
+    json_files = discover_json_files(power_root)
     if not json_files:
-        print(f"Error: No analysis_summary.json files found in {OUTPUT_DIR_POWER_SWEEP}")
+        print(f"Error: No analysis_summary.json files found in {power_root}")
         return
 
     all_data = load_json_data(json_files)
@@ -64,6 +91,8 @@ def main():
     time_window = sample.get('time_window_ns', {})
     t_min = time_window.get('t_min', 0)
     t_max = time_window.get('t_max', 0)
+    sync_label = parse_sync_rate_label(sample)
+    legend_title = f'Sync: {sync_label}\nTOA: {t_min:.1f}-{t_max:.1f} ns'
 
     # Combined Plot 1: Count vs Power (log-log) with fit
     fig1, ax1 = plt.subplots(figsize=(12, 8))
@@ -121,15 +150,12 @@ def main():
 
     ax1.set_xlabel('Laser Power (µW)', fontsize=14, weight='bold')
     ax1.set_ylabel('Count Rate (cts/s)', fontsize=14, weight='bold')
-    ax1.set_title(
-        f'Count vs Power: Combined Plot 1 (Dark-corrected)\n(TOA window: {t_min:.1f}-{t_max:.1f} ns)',
-        fontsize=15,
-        weight='bold',
-    )
     ax1.grid(True, alpha=0.3, which='both')
     ax1.set_xscale('log')
     ax1.set_yscale('log')
-    ax1.legend(loc='upper left', fontsize=10, framealpha=0.95, ncol=2)
+    ax1.legend(loc='upper left', fontsize=10, framealpha=0.95, ncol=2, title=legend_title, title_fontsize=10)
+    ax1.text(0.02, 0.98, legend_title, transform=ax1.transAxes, va='top', ha='left',
+             fontsize=9, bbox=dict(boxstyle='round', facecolor='white', alpha=0.7))
     ax1.tick_params(labelsize=11)
     plt.tight_layout()
 
@@ -173,13 +199,10 @@ def main():
 
     ax1_lin.set_xlabel('Laser Power (µW)', fontsize=14, weight='bold')
     ax1_lin.set_ylabel('Count Rate (cts/s)', fontsize=14, weight='bold')
-    ax1_lin.set_title(
-        f'Count vs Power: Combined Plot 1 (Linear)\n(TOA window: {t_min:.1f}-{t_max:.1f} ns)',
-        fontsize=15,
-        weight='bold',
-    )
     ax1_lin.grid(True, alpha=0.3)
-    ax1_lin.legend(loc='upper left', fontsize=10, framealpha=0.95, ncol=2)
+    ax1_lin.legend(loc='upper left', fontsize=10, framealpha=0.95, ncol=2, title=legend_title, title_fontsize=10)
+    ax1_lin.text(0.02, 0.98, legend_title, transform=ax1_lin.transAxes, va='top', ha='left',
+                 fontsize=9, bbox=dict(boxstyle='round', facecolor='white', alpha=0.7))
     ax1_lin.tick_params(labelsize=11)
     plt.tight_layout()
 
@@ -188,45 +211,42 @@ def main():
     print(f"✓ Combined Plot 1 (Linear) saved: {output_path_plot1_lin}")
     plt.close(fig1_lin)
 
-    # Combined Plot 2: Dark count comparison (OOT_mid only - used for dark correction)
+    # Combined Plot 2: Dark count comparison (OOT_mid-derived absolute rates)
     fig2, ax2 = plt.subplots(figsize=(12, 8))
     for bias in sorted_biases:
         data = all_data[bias]
-        plot2 = data.get('plot2_data', {})
+        plot1 = data.get('plot1_data', {})
 
-        powers = np.array(plot2.get('powers_uw', []))
-        pct_mid = np.array(plot2.get('pct_oot_mid', []))
+        powers = np.array(plot1.get('powers_uw', []), dtype=float)
+        counts_original = np.array(plot1.get('counts_original', []), dtype=float)
+        counts_corrected = np.array(plot1.get('counts_corrected', []), dtype=float)
 
-        if len(powers) == 0:
-            print(f"Warning: No plot2_data for {bias}")
-            print(f"  Available keys: {list(plot2.keys())}")
+        if len(powers) == 0 or len(counts_original) != len(powers) or len(counts_corrected) != len(powers):
+            print(f"Warning: Missing plot1 dark-rate inputs for {bias}")
             continue
-        
-        if len(pct_mid) == 0:
-            print(f"Warning: No pct_oot_mid for {bias}")
-            print(f"  Available keys: {list(plot2.keys())}")
-            continue
+
+        dark_mid_rate = counts_original - counts_corrected
+        dark_mid_rate = np.clip(dark_mid_rate, 0.0, None)
 
         color = colors[bias]
         marker = markers[bias]
 
         ax2.scatter(
             powers,
-            pct_mid,
+            dark_mid_rate,
             s=70,
             alpha=0.7,
             color=color,
             edgecolors='black',
             linewidth=1.0,
             marker=marker,
-            label=f'{bias} OOT_mid',
+            label=f'{bias} OOT_mid dark',
             zorder=5,
         )
 
     ax2.axhline(y=0, color='red', linestyle='--', linewidth=2.0, alpha=0.8)
     ax2.set_xlabel('Laser Power (µW)', fontsize=14, weight='bold')
-    ax2.set_ylabel('(OOT - 0µW)/0µW', fontsize=14, weight='bold')
-    ax2.set_title('Dark Count Comparison: Combined Plot 2', fontsize=15, weight='bold')
+    ax2.set_ylabel('OOT_mid Dark Count Rate (cts/s)', fontsize=14, weight='bold')
     ax2.grid(True, alpha=0.3)
     ax2.set_xscale('log')
     ax2.legend(loc='best', fontsize=9, framealpha=0.95, ncol=2)

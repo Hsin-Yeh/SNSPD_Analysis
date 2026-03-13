@@ -1,0 +1,64 @@
+{
+  "channel_summary": {
+    "power_combined_plots": [
+      {"file": "photon_number_vs_power_all_bias_loglog.png", "title": "Estimated Photon Number vs Laser Power (Log-Log)", "show": false},
+      {"file": "combined_power_sweep_linear.png", "title": "Power Sweep (Linear Scale)", "show": false},
+      {"file": "combined_power_sweep_loglog.png", "title": "Power Sweep (Log-Log Scale)", "show": false},
+      {"file": "combined_power_sweep_loglog_fit.png", "title": "Power Sweep with Fits", "show": false},
+      {"file": "combined_power_sweep_saturation.png", "title": "Saturation Analysis", "show": false},
+      {"file": "combined_plot1_linear.png", "title": "Combined Analysis Plot 1 (Linear)", "show": false},
+      {"file": "combined_plot1_loglog.png", "title": "Combined Analysis Plot 1 (Log-Log)", "show": true},
+      {"file": "combined_plot2_dark_comparison.png", "title": "Dark Count Comparison", "show": true}
+    ],
+    "bias_combined_plots": [
+      {"file": "combined_bias_sweep_efficiency_dark.png", "title": "Bias Sweep: Efficiency + Dark Counts", "show": true},
+      {"file": "combined_bias_sweep_log.png", "title": "Bias Sweep: Log Comparison", "show": false},
+      {"file": "combined_bias_sweep_absolute.png", "title": "Bias Sweep: Absolute Rates", "show": false},
+      {"file": "combined_bias_sweep_threshold.png", "title": "Bias Sweep: Threshold Region", "show": false}
+    ],
+    "bias_individual_preview_order": [
+      "1_snspd_vs_bias_normalized_75.0-79.0ns.png",
+      "2_signal_breakdown_75.0-79.0ns.png",
+      "3_snspd_vs_bias_log_75.0-79.0ns.png"
+    ],
+    "bias_individual_preview_limit": 3
+  },
+  "bias_report": {
+    "plot_order": [
+      "1_count_rate_vs_power_original_75.0-79.0ns.png",
+      "2_dark_analysis_comparison_75.0-79.0ns.png",
+      "3_dark_subtraction_methods_fit_75.0-79.0ns.png",
+      "4_oot_region_difference_75.0-79.0ns.png",
+      "5_histograms_power_comparison_75.0-79.0ns.png",
+      "0_histograms_linear_75.0-79.0ns.png",
+      "0_histograms_log_75.0-79.0ns.png",
+      "0_histograms_full_linear.png",
+      "0_histograms_full_log.png"
+    ],
+    "hidden_plots": [
+      "5_peak_ratio_vs_power.png",
+      "6_photon_number_analysis.png"
+    ]
+  },
+  "cleanup": {
+    "archive_dir_name": "_extras",
+    "move_unlisted_png": true,
+    "keep_power_files": [
+      "analysis_report.html",
+      "analysis_summary.json"
+    ],
+    "keep_bias_files": [
+      "bias_sweep_summary.json"
+    ],
+    "keep_power_dirs": [
+      "peak_fits_75p7",
+      "results"
+    ],
+    "keep_bias_dirs": [],
+    "move_patterns": [
+      "*.txt",
+      "*.log",
+      "*.tmp"
+    ]
+  }
+}
