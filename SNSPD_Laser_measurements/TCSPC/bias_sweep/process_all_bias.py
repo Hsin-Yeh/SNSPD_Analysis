@@ -8,6 +8,14 @@ import argparse
 import subprocess
 from pathlib import Path
 import re
+import sys
+
+
+TCSPC_ROOT = Path(__file__).resolve().parent.parent
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from tcspc_paths import get_raw_root, get_analyzed_sample_root
 
 
 def find_bias_files(base_path: Path):
@@ -90,20 +98,22 @@ def main():
     parser = argparse.ArgumentParser(
         description="Process TCSPC bias sweeps and generate combined plots."
     )
+    default_raw_root = get_raw_root()
+    default_output_base = get_analyzed_sample_root()
     parser.add_argument(
         "base_path",
         nargs="?",
-        default="/Users/ya/SNSPD_rawdata/SMSPD_3/TCSPC/sweep_power",
+        default=str(default_raw_root / "sweep_power"),
         help="Base path to search for .phu files (default: /Users/ya/SNSPD_rawdata)",
     )
     parser.add_argument(
         "--block0-file",
-        default="/Users/ya/SNSPD_rawdata/SMSPD_3/TCSPC/sweep_bias/SMSPD_3_2-7_500kHz_0nW_20260205_0518.phu",
+        default=str(default_raw_root / "sweep_bias" / "SMSPD_3_2-7_500kHz_0nW_20260205_0518.phu"),
         help="Optional block-0 reference .phu file",
     )
     parser.add_argument(
         "--output-base",
-        default="/Users/ya/SNSPD_analyzed_output/TCSPC/SMSPD_3",
+        default=str(default_output_base),
         help="Output base directory",
     )
     args = parser.parse_args()

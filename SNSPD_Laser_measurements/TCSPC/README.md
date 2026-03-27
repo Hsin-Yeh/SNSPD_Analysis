@@ -27,6 +27,21 @@ TCSPC/
 
 ## Quick Start
 
+### Storage Root Selection
+
+TCSPC scripts now choose storage roots automatically:
+
+- Prefer `/Volumes/T7/SNSPD_rawdata` and `/Volumes/T7/SNSPD_analyzed_output` when mounted.
+- Fall back to `~/SNSPD_rawdata` and `~/SNSPD_analyzed_output` if the T7 disk is unavailable.
+
+To create the requested mount shortcut, run:
+
+```bash
+python3 utils/setup_t7_link.py
+```
+
+This ensures `~/T7 -> /Volumes/T7`.
+
 ### 1. Configuration
 
 Edit [tcspc_config.py](tcspc_config.py) to set:

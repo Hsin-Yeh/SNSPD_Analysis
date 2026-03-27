@@ -5,6 +5,7 @@ All settings used by both read_phu.py and create_combined_plot.py are defined he
 """
 
 from pathlib import Path
+from tcspc_paths import get_analyzed_sample_root
 
 # ============ TIME WINDOW SETTINGS ============
 # Signal detection window (in nanoseconds)
@@ -22,7 +23,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 POWER_DATA_FILE = PROJECT_ROOT / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
 
 # Output directories
-OUTPUT_DIR_BASE = Path.home() / 'SNSPD_analyzed_output' / 'TCSPC' / 'SMSPD_3'
+OUTPUT_DIR_BASE = get_analyzed_sample_root()
 
 # Power sweep outputs
 OUTPUT_DIR_POWER_SWEEP = OUTPUT_DIR_BASE / 'power_sweep'

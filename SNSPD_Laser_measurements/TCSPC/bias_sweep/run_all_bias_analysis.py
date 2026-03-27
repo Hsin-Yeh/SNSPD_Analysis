@@ -11,6 +11,12 @@ import sys
 from pathlib import Path
 from datetime import datetime
 
+TCSPC_ROOT = Path(__file__).resolve().parent.parent
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from tcspc_paths import get_raw_root
+
 def run_analysis(phu_file):
     """Run read_phu.py on a single PHU file."""
     cmd = ['python3', 'read_phu.py', str(phu_file)]
@@ -52,10 +58,11 @@ def main():
     parser = argparse.ArgumentParser(
         description="Run TCSPC analysis on all available bias voltage measurements."
     )
+    default_base_path = get_raw_root().parent.parent
     parser.add_argument(
         "base_path",
         nargs="?",
-        default="/Users/ya/SNSPD_rawdata",
+        default=str(default_base_path),
         help="Base path to search for .phu files (default: /Users/ya/SNSPD_rawdata)",
     )
     args = parser.parse_args()
