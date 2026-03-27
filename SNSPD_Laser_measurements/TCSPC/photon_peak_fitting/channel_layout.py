@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import sys
 
 
-RAW_ROOT = Path('/Users/ya/SNSPD_rawdata/SMSPD_3/TCSPC')
-ANALYZED_ROOT = Path('/Users/ya/SNSPD_analyzed_output/TCSPC/SMSPD_3')
+TCSPC_ROOT = Path(__file__).resolve().parents[2]
+if str(TCSPC_ROOT) not in sys.path:
+    sys.path.insert(0, str(TCSPC_ROOT))
+
+from tcspc_paths import get_analyzed_sample_root, get_raw_root
+
+
+RAW_ROOT = get_raw_root()
+ANALYZED_ROOT = get_analyzed_sample_root()
 CHANNELS_ROOT = ANALYZED_ROOT / 'channels'
 
 

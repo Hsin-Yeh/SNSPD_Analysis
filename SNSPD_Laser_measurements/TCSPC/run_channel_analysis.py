@@ -18,17 +18,18 @@ import subprocess
 from pathlib import Path
 import sys
 
-TCSPC_ROOT = Path('/Users/ya/Documents/Projects/SNSPD/SNSPD_Analysis/SNSPD_Laser_measurements/TCSPC')
+TCSPC_ROOT = Path(__file__).resolve().parent
 if str(TCSPC_ROOT) not in sys.path:
     sys.path.insert(0, str(TCSPC_ROOT))
 
 from channel_config import load_channel_config
+from tcspc_paths import get_analyzed_sample_root, get_raw_root
 
 
-RAW_ROOT = Path('/Users/ya/SNSPD_rawdata/SMSPD_3/TCSPC')
-SAMPLE_ROOT = Path('/Users/ya/SNSPD_analyzed_output/TCSPC/SMSPD_3')
+RAW_ROOT = get_raw_root()
+SAMPLE_ROOT = get_analyzed_sample_root()
 ANALYZED_ROOT = SAMPLE_ROOT / 'channels'
-SCRIPT_ROOT = Path('/Users/ya/Documents/Projects/SNSPD/SNSPD_Analysis/SNSPD_Laser_measurements/TCSPC')
+SCRIPT_ROOT = TCSPC_ROOT
 
 READ_PHU_SCRIPT = SCRIPT_ROOT / 'read_phu.py'
 ANALYZE_BIAS_SCRIPT = SCRIPT_ROOT / 'bias_sweep' / 'analyze_bias_sweep.py'
