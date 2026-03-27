@@ -8,13 +8,18 @@ Based on PicoQuant PHU file format specification.
 import struct
 import os
 import json
-import csv
 import re
+import csv
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 from datetime import datetime, timedelta
 from scipy import stats
+import sys as _sys
+_ANALYSIS_ROOT = Path(__file__).resolve().parent.parent
+if str(_ANALYSIS_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_ANALYSIS_ROOT))
+
 from tcspc_config import T_MIN_NS, T_MAX_NS, SIGNAL_WIDTH_NS, FIT_MAX_UW, OUTPUT_DIR_INDIVIDUAL
 from channel_config import load_channel_config
 from tcspc_analysis import (
@@ -24,11 +29,6 @@ from tcspc_analysis import (
     fit_power_law,
     print_fit_summary,
     print_chi2_explanation,
-)
-from utils.block_metadata import (
-    load_block_metadata,
-    parse_block_selection,
-    build_power_data_from_metadata,
 )
 
 def read_phu_file(filepath, verbose=True):
@@ -223,76 +223,148 @@ def load_power_data(power_file_path):
     return power_data
 
 
-def filter_curves_by_blocks(header, histograms, selected_blocks):
-    """Return header/histograms filtered to curves whose block ID is selected."""
-    if not selected_blocks:
-        return header, histograms
-
-    curve_indices = header.get('HistResDscr_CurveIndex', {})
-    keep_old_indices = []
-    for curve_idx in range(header.get('HistoResult_NumberOfCurves', 0)):
-        block_id = curve_indices.get(curve_idx, None)
-        if block_id in selected_blocks:
-            keep_old_indices.append(curve_idx)
-
-    if not keep_old_indices:
-        return header, []
-
-    filtered_header = dict(header)
-    for key, value in header.items():
-        if isinstance(value, dict):
-            remapped = {}
-            for new_idx, old_idx in enumerate(keep_old_indices):
-                if old_idx in value:
-                    remapped[new_idx] = value[old_idx]
-            filtered_header[key] = remapped
-
-    filtered_header['HistoResult_NumberOfCurves'] = len(keep_old_indices)
-    filtered_histograms = [histograms[idx] for idx in keep_old_indices if idx < len(histograms)]
-    return filtered_header, filtered_histograms
+def _normalize_header_name(name):
+    return re.sub(r'\s+', ' ', str(name).strip().lower())
 
 
-def write_block_overview_csv(header, histograms, output_path, metadata=None):
-    """Write per-block overview so block groups can be selected for sweeps."""
-    curve_indices = header.get('HistResDscr_CurveIndex', {})
-    output_rates = header.get('HistResDscr_HistCountRate', {})
-    sync_rates = header.get('HistResDscr_SyncRate', {})
-    integrals = header.get('HistResDscr_IntegralCount', {})
+def _find_column(fieldnames, candidates):
+    normalized = {_normalize_header_name(name): name for name in fieldnames}
+    for candidate in candidates:
+        key = _normalize_header_name(candidate)
+        if key in normalized:
+            return normalized[key]
+    return None
 
-    with open(output_path, 'w', newline='', encoding='utf-8') as handle:
-        writer = csv.writer(handle)
-        writer.writerow([
-            'curve_index',
-            'block_id',
-            'hist_count_rate_cts_s',
-            'sync_rate_hz',
-            'integral_count',
-            'total_counts_from_hist',
-            'nd_filter_position',
-            'bias_voltage_mV',
-            'repetition_rate_kHz',
-        ])
 
-        for curve_idx in range(header.get('HistoResult_NumberOfCurves', 0)):
-            block_id = curve_indices.get(curve_idx, None)
-            if block_id is None:
-                continue
-            md = metadata.get(block_id, {}) if metadata else {}
-            total_counts = int(np.sum(histograms[curve_idx])) if curve_idx < len(histograms) else 0
-            writer.writerow([
-                curve_idx,
-                block_id,
-                output_rates.get(curve_idx, ''),
-                sync_rates.get(curve_idx, ''),
-                integrals.get(curve_idx, ''),
-                total_counts,
-                md.get('nd_filter_position', ''),
-                md.get('bias_voltage_mv', ''),
-                md.get('repetition_rate_khz', ''),
-            ])
+def load_block_metadata_csv(metadata_csv_path):
+    """Load block metadata CSV (block -> ND filter position, bias, and full row)."""
+    block_metadata = {}
+    csv_path = Path(metadata_csv_path)
+    if not csv_path.exists():
+        return block_metadata
+
+    try:
+        with open(csv_path, 'r', newline='') as f:
+            reader = csv.DictReader(f)
+            if not reader.fieldnames:
+                return block_metadata
+
+            block_col = _find_column(reader.fieldnames, ['Block'])
+            nd_col = _find_column(reader.fieldnames, ['ND filter position', 'ND position', 'ND'])
+            bias_col = _find_column(reader.fieldnames, ['Bias voltage (mV)', 'Bias voltage'])
+            rep_col = _find_column(reader.fieldnames, ['Repetition rate (kHz)', 'Repetition rate'])
+
+            if block_col is None:
+                print(f"Warning: Metadata CSV missing Block column: {csv_path}")
+                return block_metadata
+
+            for row_idx, row in enumerate(reader):
+                block_raw = str(row.get(block_col, '')).strip()
+                if not block_raw:
+                    continue
+                try:
+                    block = int(float(block_raw))
+                except ValueError:
+                    continue
+
+                nd_pos = None
+                if nd_col and str(row.get(nd_col, '')).strip():
+                    try:
+                        nd_pos = float(row.get(nd_col))
+                    except ValueError:
+                        nd_pos = None
+
+                bias_mV = None
+                if bias_col and str(row.get(bias_col, '')).strip():
+                    try:
+                        bias_mV = float(row.get(bias_col))
+                    except ValueError:
+                        bias_mV = None
+
+                rep_khz = None
+                if rep_col and str(row.get(rep_col, '')).strip():
+                    try:
+                        rep_khz = float(row.get(rep_col))
+                    except ValueError:
+                        rep_khz = None
+
+                block_metadata[block] = {
+                    'block': block,
+                    'row_index': row_idx,
+                    'nd_filter_position': nd_pos,
+                    'bias_voltage_mV': bias_mV,
+                    'repetition_rate_kHz': rep_khz,
+                    'raw_row': row,
+                }
+    except Exception as exc:
+        print(f"Warning: Could not load metadata CSV {csv_path}: {exc}")
+
+    return block_metadata
+
+
+def load_rotation_sweep_csv(rotation_csv_path):
+    """Load rotation sweep CSV and return angle->power map in microWatts."""
+    rotation_map = {}
+    csv_path = Path(rotation_csv_path)
+    if not csv_path.exists():
+        return rotation_map
+
+    try:
+        with open(csv_path, 'r', newline='') as f:
+            reader = csv.DictReader(f)
+            if not reader.fieldnames:
+                return rotation_map
+
+            angle_col = _find_column(reader.fieldnames, ['angle_deg', 'angle', 'nd filter position'])
+            power_w_col = _find_column(reader.fieldnames, ['power_W', 'power'])
+            if angle_col is None or power_w_col is None:
+                print(f"Warning: Rotation CSV missing required columns (angle_deg/power_W): {csv_path}")
+                return rotation_map
+
+            for row in reader:
+                angle_raw = str(row.get(angle_col, '')).strip()
+                power_raw = str(row.get(power_w_col, '')).strip()
+                if not angle_raw or not power_raw:
+                    continue
+                try:
+                    angle = float(angle_raw)
+                    power_uw = float(power_raw) * 1e6
+                except ValueError:
+                    continue
+                rotation_map[angle] = power_uw
+    except Exception as exc:
+        print(f"Warning: Could not load rotation sweep CSV {csv_path}: {exc}")
+
+    return rotation_map
+
+
+def build_power_map_from_metadata(block_metadata, rotation_map):
+    """Build block->power(µW) map using block ND positions and rotation sweep calibration."""
+    if not block_metadata or not rotation_map:
+        return {}
+
+    sorted_angles = np.array(sorted(rotation_map.keys()), dtype=float)
+    sorted_powers = np.array([rotation_map[a] for a in sorted_angles], dtype=float)
+
+    if len(sorted_angles) == 0:
+        return {}
+
+    min_angle = float(np.min(sorted_angles))
+    max_angle = float(np.max(sorted_angles))
+
+    power_map = {}
+    for block, meta in block_metadata.items():
+        nd_pos = meta.get('nd_filter_position', None)
+        if nd_pos is None:
+            continue
+        nd_clamped = min(max(float(nd_pos), min_angle), max_angle)
+        power_map[block] = float(np.interp(nd_clamped, sorted_angles, sorted_powers))
+
+    return power_map
 
 def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_window_ns=None, bias_voltage=None,
-                             block0_ref_file=None, block0_ref_block=None, debug=False, source_file=None):
+                             block0_ref_file=None, block0_ref_block=None, debug=False, source_file=None,
+                             block_metadata=None, power_data_source='unknown'):
     """Create a plot showing count rate vs power with time window cut on histograms."""
     if time_window_ns is None:
         time_window_ns = (T_MIN_NS, T_MAX_NS)
@@ -398,6 +470,18 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             dark_count_rate = external_dark
             print(f"Using external 0µW reference: {block0_ref_file} (block {block0_ref_block})")
             print(f"External 0µW count rate: {dark_count_rate:.2f} cts/s")
+
+    # Final fallback: if still no 0µW block, use the median OOT_mid estimate
+    # Median is more robust than min since OOT values can have zero artifacts at high power
+    if dark_count_rate is None and len(estimated_dark_counts_mid) > 0:
+        oot_arr = np.array(estimated_dark_counts_mid)
+        # Use median of all values, or median of non-zero if many zeros
+        if np.sum(oot_arr > 0) > 0:
+            dark_count_rate = float(np.median(oot_arr[oot_arr > 0]))
+            print(f"No 0µW block found; using median of OOT_mid estimates as dark reference: {dark_count_rate:.2f} cts/s")
+        else:
+            dark_count_rate = None
+            print("No 0µW block and all OOT_mid estimates are zero; cannot establish dark reference")
 
     if len(powers) == 0:
         print("No matching power-count data points")
@@ -607,8 +691,8 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
                 'r--', linewidth=2.5, label=f'Dark (0µW: {dark_count_rate:.1f} cts/s)', alpha=0.8)
         ax.set_xlim(power_range[0], power_range[1])
     
-    ax.set_xlabel('Laser Power (µW)', fontsize=12)
-    ax.set_ylabel(f'Count Rate in TOA window ({t_min_ns:.1f}-{t_max_ns:.1f} ns) (cts/s)', fontsize=12)
+    ax.set_xlabel('Laser Power (µW)', fontsize=15)
+    ax.set_ylabel(f'Count Rate in TOA window ({t_min_ns:.1f}-{t_max_ns:.1f} ns) (cts/s)', fontsize=15)
     # ax.set_title(f'Count Rate vs Laser Power\n(TOA window: {t_min_ns:.0f}-{t_max_ns:.1f} ns)', fontsize=13, weight='bold')
     ax.grid(True, alpha=0.3)
     ax.set_xscale('log')
@@ -639,12 +723,10 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     legend_lines = []
     if bias_voltage:
         legend_lines.append(str(bias_voltage))
-    legend_lines.append(f'Sync: {sync_label}')
-    legend_lines.append(f'TOA: {t_min_ns:.1f}-{t_max_ns:.1f} ns')
+    legend_lines.append(f'Laser Sync Rate: {sync_label}')
+    legend_lines.append(f'Signal TOA Window: {t_min_ns:.1f}-{t_max_ns:.1f} ns')
     legend_title = '\n'.join(legend_lines)
-    ax.legend(loc='upper left', fontsize=10, title=legend_title, title_fontsize=11)
-    ax.text(0.02, 0.98, legend_title, transform=ax.transAxes, va='top', ha='left',
-            fontsize=9, bbox=dict(boxstyle='round', facecolor='white', alpha=0.7))
+    ax.legend(loc='upper left', fontsize=12, title=legend_title, title_fontsize=12)
     
     # Create second figure: Dark count comparison (percentage relative to 0µW)
     fig2, ax2 = plt.subplots(1, 1, figsize=(8, 6))
@@ -674,14 +756,14 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
     # Reference line at 0% (0µW)
     ax2.axhline(y=0, color='red', linestyle='--', linewidth=2.5, label='0µW', alpha=0.8)
     
-    ax2.set_xlabel('Laser Power (µW)', fontsize=12)
-    ax2.set_ylabel('(OOT - 0µW)/0µW', fontsize=12)
+    ax2.set_xlabel('Laser Power (µW)', fontsize=15)
+    ax2.set_ylabel('(OOT - 0µW)/0µW', fontsize=15)
     # ax2.set_title('Dark Count Methods Comparison', fontsize=12, weight='bold')
     ax2.grid(True, alpha=0.3)
     ax2.set_xscale('log')
     ax2.axhspan(-0.05, 0.05, alpha=0.1, color='green', label='±5% range')
     legend_title = f'{bias_voltage}' if bias_voltage else None
-    ax2.legend(loc='best', fontsize=10, title=legend_title, title_fontsize=11)
+    ax2.legend(loc='best', fontsize=12, title=legend_title, title_fontsize=12)
     
     plt.tight_layout()
     
@@ -853,13 +935,13 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
         ax3.plot(powers_lowp, fit_oot_late, 'purple', linewidth=2.5, linestyle=':', alpha=0.8,
              label=fr'OOT$_{{post}}$ ({oot_post_start:.0f}-{oot_post_end:.0f}ns): n={slope_oot_late:.3f}±{std_err_oot_late:.3f}, χ²/ndf={chi2_ndf_oot_late:.3f}')
         
-        ax3.set_xlabel('Laser Power (µW)', fontsize=13)
-        ax3.set_ylabel('Count Rate (cts/s)', fontsize=13)
+        ax3.set_xlabel('Laser Power (µW)', fontsize=15)
+        ax3.set_ylabel('Count Rate (cts/s)', fontsize=15)
         ax3.grid(True, alpha=0.3)
         ax3.set_xscale('log')
         ax3.set_yscale('log')
         legend_title = f'{bias_voltage}' if bias_voltage else None
-        ax3.legend(loc='upper left', fontsize=10, framealpha=0.95, title=legend_title, title_fontsize=11)
+        ax3.legend(loc='upper left', fontsize=12, framealpha=0.95, title=legend_title, title_fontsize=12)
         
         plt.tight_layout()
     except Exception as e:
@@ -875,8 +957,8 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
         diff_oot_pct = oot_0_60 - oot_80_100
     ax4.scatter(powers_arr, diff_oot_pct, s=90, alpha=0.8, color='teal', edgecolors='black', linewidth=1.2)
     ax4.axhline(y=0, color='red', linestyle='--', linewidth=2, alpha=0.8)
-    ax4.set_xlabel('Laser Power (µW)', fontsize=12)
-    ax4.set_ylabel(r'(OOT$_{pre}$ - OOT$_{mid}$) / 0µW', fontsize=12)
+    ax4.set_xlabel('Laser Power (µW)', fontsize=15)
+    ax4.set_ylabel(r'(OOT$_{pre}$ - OOT$_{mid}$) / 0µW', fontsize=15)
     # ax4.set_title(r'Difference Between OOT$_{pre}$ and OOT$_{mid}$ vs Power', fontsize=12, weight='bold')
     ax4.grid(True, alpha=0.3)
     ax4.set_xscale('log')
@@ -1031,7 +1113,9 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
             'bias_voltage': bias_voltage,
             'source_file': str(source_file) if source_file else None,
             'output_dir': str(output_dir),
+            'power_data_source': str(power_data_source),
             'acquisition_time_s': _safe_float(acq_time_s),
+            'histogram_normalization': 'counts divided by acquisition_time_s (cts/s per bin)',
             'time_window_ns': {
                 't_min': _safe_float(t_min_ns),
                 't_max': _safe_float(t_max_ns),
@@ -1108,6 +1192,18 @@ def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_wi
                 'diff_oot_pct': diff_oot_pct.tolist(),
             },
         }
+
+        if block_metadata:
+            summary_blocks = {}
+            for block_id in block_ids:
+                meta = block_metadata.get(int(block_id), {})
+                summary_blocks[str(block_id)] = {
+                    'block': int(block_id),
+                    'nd_filter_position': _safe_float(meta.get('nd_filter_position')),
+                    'bias_voltage_mV': _safe_float(meta.get('bias_voltage_mV')),
+                    'repetition_rate_kHz': _safe_float(meta.get('repetition_rate_kHz')),
+                }
+            analysis_summary['block_metadata'] = summary_blocks
 
         json_path = output_dir / 'analysis_summary.json'
         with open(json_path, 'w') as f:
@@ -1241,8 +1337,18 @@ def main():
     import os
     import re
     
+    plt.rcParams.update({
+        'font.size': 14,
+        'axes.labelsize': 16,
+        'axes.titlesize': 16,
+        'xtick.labelsize': 13,
+        'ytick.labelsize': 13,
+        'legend.fontsize': 13,
+        'legend.title_fontsize': 12,
+    })
+
     if len(sys.argv) < 2:
-        print("Usage: python3 read_phu.py <file.phu> [--plot] [--group-by N] [--output-dir DIR] [--block0-file PATH] [--block0-block ID] [--block-metadata-csv PATH] [--rotation-csv PATH] [--select-blocks LIST] [--debug]")
+        print("Usage: python3 read_phu.py <file.phu> [--plot] [--group-by N] [--output-dir DIR] [--block0-file PATH] [--block0-block ID] [--debug]")
         sys.exit(1)
     
     filepath = Path(sys.argv[1])
@@ -1253,6 +1359,8 @@ def main():
     custom_output_dir = None
     channel_label = None
     time_window_ns = (T_MIN_NS, T_MAX_NS)
+    metadata_csv_path = None
+    rotation_sweep_csv_path = None
 
     if '--channel' in sys.argv:
         idx = sys.argv.index('--channel')
@@ -1280,6 +1388,39 @@ def main():
             # Fallback: use filename as folder name
             custom_output_dir = OUTPUT_DIR_INDIVIDUAL / filename
             custom_output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Optional metadata and rotation sweep CSV inputs
+    if '--metadata-csv' in sys.argv:
+        idx = sys.argv.index('--metadata-csv')
+        if idx + 1 < len(sys.argv):
+            metadata_csv_path = Path(sys.argv[idx + 1])
+
+    if '--rotation-sweep-file' in sys.argv:
+        idx = sys.argv.index('--rotation-sweep-file')
+        if idx + 1 < len(sys.argv):
+            rotation_sweep_csv_path = Path(sys.argv[idx + 1])
+
+    if metadata_csv_path is None:
+        candidate_metadata_csv = filepath.with_suffix('.csv')
+        if candidate_metadata_csv.exists():
+            metadata_csv_path = candidate_metadata_csv
+
+    block_metadata = {}
+    if metadata_csv_path is not None and metadata_csv_path.exists():
+        block_metadata = load_block_metadata_csv(metadata_csv_path)
+        print(f"Loaded block metadata: {len(block_metadata)} rows from {metadata_csv_path}")
+
+    rotation_map = {}
+    if rotation_sweep_csv_path is None:
+        rotation_candidates = sorted(filepath.parent.glob('rotation_sweep_*.csv'))
+        if rotation_candidates:
+            rotation_sweep_csv_path = rotation_candidates[-1]
+            if len(rotation_candidates) > 1:
+                print(f"Info: Multiple rotation sweep CSVs found; defaulting to latest: {rotation_sweep_csv_path.name}")
+
+    if rotation_sweep_csv_path is not None and rotation_sweep_csv_path.exists():
+        rotation_map = load_rotation_sweep_csv(rotation_sweep_csv_path)
+        print(f"Loaded rotation sweep calibration: {len(rotation_map)} points from {rotation_sweep_csv_path}")
     
     # Parse group-by parameter
     group_by = 5  # Default
@@ -1305,24 +1446,6 @@ def main():
             except ValueError:
                 block0_ref_block = None
 
-    metadata_csv_path = None
-    if '--block-metadata-csv' in sys.argv:
-        idx = sys.argv.index('--block-metadata-csv')
-        if idx + 1 < len(sys.argv):
-            metadata_csv_path = Path(sys.argv[idx + 1]).expanduser()
-
-    rotation_csv_path = None
-    if '--rotation-csv' in sys.argv:
-        idx = sys.argv.index('--rotation-csv')
-        if idx + 1 < len(sys.argv):
-            rotation_csv_path = Path(sys.argv[idx + 1]).expanduser()
-
-    selected_blocks = None
-    if '--select-blocks' in sys.argv:
-        idx = sys.argv.index('--select-blocks')
-        if idx + 1 < len(sys.argv):
-            selected_blocks = parse_block_selection(sys.argv[idx + 1])
-
     if not filepath.exists():
         print(f"Error: File not found: {filepath}")
         sys.exit(1)
@@ -1330,40 +1453,27 @@ def main():
     if debug_flag:
         print(f"Reading: {filepath}\n")
     header, histograms = read_phu_file(filepath, verbose=debug_flag)
-
-    metadata = {}
-    if metadata_csv_path is not None:
-        metadata = load_block_metadata(metadata_csv_path)
-        if debug_flag:
-            print(f"Loaded block metadata for {len(metadata)} blocks from {metadata_csv_path}")
-
-    if custom_output_dir is not None and histograms is not None:
-        overview_file = custom_output_dir / "block_overview.csv"
-        write_block_overview_csv(header, histograms, overview_file, metadata=metadata)
-        print(f"✓ Block overview saved: {overview_file}")
-
-    if selected_blocks and histograms is not None:
-        header, histograms = filter_curves_by_blocks(header, histograms, selected_blocks)
-        print(f"Selected {header.get('HistoResult_NumberOfCurves', 0)} curves for blocks: {sorted(selected_blocks)}")
     
     # Try to find and load corresponding power data from Attenuation folder
     power_data = {}
     
-    # Prefer metadata-based mapping when both metadata CSV and rotation CSV are provided.
-    if metadata and rotation_csv_path is not None:
-        power_data = build_power_data_from_metadata(metadata, rotation_csv_path, output_unit='uW')
-        if debug_flag:
-            print(f"Loaded metadata-mapped power data for {len(power_data)} blocks from {rotation_csv_path}\n")
-    else:
-        # Legacy default: use block-id-as-angle attenuation map
-        workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
-        if workspace_attenuation.exists():
-            if debug_flag:
-                print(f"Found power data file: {workspace_attenuation.name}")
-            power_data = load_power_data(workspace_attenuation)
-            if debug_flag:
-                print(f"Loaded power data for {len(power_data)} angle points\n")
+    # Look for power file in the workspace Attenuation folder (using 1-degree interpolated data)
+    workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
     
+    if workspace_attenuation.exists():
+        if debug_flag:
+            print(f"Found power data file: {workspace_attenuation.name}")
+        power_data = load_power_data(workspace_attenuation)
+        if debug_flag:
+            print(f"Loaded power data for {len(power_data)} angle points\n")
+    
+    # If available, prefer block metadata + rotation calibration over legacy angle->power text map
+    derived_power_data = build_power_map_from_metadata(block_metadata, rotation_map)
+    power_data_source = 'attenuation-text'
+    if derived_power_data:
+        power_data = derived_power_data
+        power_data_source = 'metadata-csv+rotation-csv'
+
     # Print count rates summary
     print_count_rates_summary(header, group_by=group_by, filepath=filepath, power_data=power_data)
     
@@ -1373,19 +1483,23 @@ def main():
         
         # Get resolution for x-axis
         resolution = header.get('MeasDesc_Resolution', 4e-12)  # Default 4 ps
+        acq_time_ms = header.get('MeasDesc_AcquisitionTime', 10000)
+        acq_time_s = acq_time_ms / 1000.0 if acq_time_ms and acq_time_ms > 0 else 1.0
         
         # Get curve names with block IDs and load power data
         curve_names = get_curve_names(header, filepath)
         curve_indices = header.get('HistResDscr_CurveIndex', {})
         
-        # Load power data for legend (using 1-degree interpolated data)
+        # Load power data for legend
         power_data_for_plot = {}
-        if metadata and rotation_csv_path is not None:
-            power_data_for_plot = build_power_data_from_metadata(metadata, rotation_csv_path, output_unit='uW')
+        if derived_power_data:
+            power_data_for_plot = derived_power_data
+            power_data_source = 'metadata-csv+rotation-csv'
         else:
             workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
             if workspace_attenuation.exists():
                 power_data_for_plot = load_power_data(workspace_attenuation)
+                power_data_source = 'attenuation-text'
         
         # Plot full-range histograms (linear + log)
         plot_output_dir = custom_output_dir if custom_output_dir else filepath.parent
@@ -1417,10 +1531,11 @@ def main():
             else:
                 label = f"Curve {i} ({count_rate} cts/s)"
 
-            ax_full.plot(time_bins_full, hist, linewidth=1.0, alpha=0.7, label=label)
+            hist_rate = hist.astype(np.float64) / acq_time_s
+            ax_full.plot(time_bins_full, hist_rate, linewidth=1.0, alpha=0.7, label=label)
 
         ax_full.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
-        ax_full.set_ylabel('Counts', fontsize=12)
+        ax_full.set_ylabel('Count Rate (cts/s per bin)', fontsize=12)
         ax_full.grid(True, alpha=0.3)
         ax_full.legend(loc='upper right', fontsize=7, ncol=2)
 
@@ -1448,10 +1563,11 @@ def main():
             else:
                 label = f"Curve {i} ({count_rate} cts/s)"
 
-            ax_full_log.plot(time_bins_full, hist, linewidth=1.0, alpha=0.7, label=label)
+            hist_rate = hist.astype(np.float64) / acq_time_s
+            ax_full_log.plot(time_bins_full, hist_rate, linewidth=1.0, alpha=0.7, label=label)
 
         ax_full_log.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
-        ax_full_log.set_ylabel('Counts', fontsize=12)
+        ax_full_log.set_ylabel('Count Rate (cts/s per bin)', fontsize=12)
         ax_full_log.set_yscale('log')
         ax_full_log.grid(True, alpha=0.3, which='both')
         ax_full_log.legend(loc='upper right', fontsize=7, ncol=2)
@@ -1479,6 +1595,7 @@ def main():
             time_bins_full = np.arange(len(hist)) * resolution * 1e9  # Convert to ns
             time_bins = time_bins_full[bin_min:bin_max]
             hist_zoomed = hist[bin_min:bin_max]
+            hist_zoomed_rate = hist_zoomed.astype(np.float64) / acq_time_s
             
             # Get count rate if available
             count_rate = header.get('HistResDscr_HistCountRate', {}).get(i, 'N/A')
@@ -1502,10 +1619,10 @@ def main():
                 label = f"Curve {i} ({count_rate} cts/s)"
             
             # Plot with label (zoomed to signal region)
-            ax.plot(time_bins, hist_zoomed, linewidth=1.0, alpha=0.7, label=label)
+            ax.plot(time_bins, hist_zoomed_rate, linewidth=1.0, alpha=0.7, label=label)
         
         ax.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
-        ax.set_ylabel('Counts', fontsize=12)
+        ax.set_ylabel('Count Rate (cts/s per bin)', fontsize=12)
         ax.grid(True, alpha=0.3)
         ax.legend(loc='upper right', fontsize=7, ncol=2)
         
@@ -1524,6 +1641,7 @@ def main():
             time_bins_full = np.arange(len(hist)) * resolution * 1e9  # Convert to ns
             time_bins = time_bins_full[bin_min:bin_max]
             hist_zoomed = hist[bin_min:bin_max]
+            hist_zoomed_rate = hist_zoomed.astype(np.float64) / acq_time_s
             
             # Get count rate if available
             count_rate = header.get('HistResDscr_HistCountRate', {}).get(i, 'N/A')
@@ -1547,10 +1665,10 @@ def main():
                 label = f"Curve {i} ({count_rate} cts/s)"
             
             # Plot with label (zoomed to signal region)
-            ax_log.plot(time_bins, hist_zoomed, linewidth=1.0, alpha=0.7, label=label)
+            ax_log.plot(time_bins, hist_zoomed_rate, linewidth=1.0, alpha=0.7, label=label)
         
         ax_log.set_xlabel('TOA (Time of Arrival) (ns)', fontsize=12)
-        ax_log.set_ylabel('Counts', fontsize=12)
+        ax_log.set_ylabel('Count Rate (cts/s per bin)', fontsize=12)
         ax_log.set_yscale('log')
         ax_log.grid(True, alpha=0.3, which='both')
         ax_log.legend(loc='upper right', fontsize=7, ncol=2)
@@ -1581,6 +1699,8 @@ def main():
                 block0_ref_block=block0_ref_block,
                 debug=debug_flag,
                 source_file=filepath,
+                block_metadata=block_metadata,
+                power_data_source=power_data_source,
             )
         
         if plot_flag:
