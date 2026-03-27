@@ -25,6 +25,7 @@ if str(TCSPC_ROOT) not in sys.path:
 from tcspc_analysis import extract_oot_mid_dark_counts, subtract_dark_counts, get_oot_regions_ns
 from tcspc_config import OUTPUT_DIR_BIAS_SWEEP, T_MIN_NS, T_MAX_NS
 from channel_config import load_channel_config
+from utils.block_metadata import load_block_metadata, parse_block_selection
 
 
 def parse_sync_rate_from_filename_hz(filename: str):
@@ -150,7 +151,14 @@ def read_phu_file_simple(filepath):
     return header, histograms
 
 
-def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_config=None):
+def analyze_bias_sweep(
+    filepath,
+    time_window_ns=None,
+    output_dir=None,
+    channel_config=None,
+    block_metadata=None,
+    selected_blocks=None,
+):
     """
     Analyze SNSPD response vs bias voltage.
     
@@ -236,12 +244,17 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_c
         if block_idx >= len(histograms):
             continue
         
-        # Get bias voltage from curve index
-        bias_mV = curve_indices.get(block_idx, None) if isinstance(curve_indices, dict) else None
-        
-        # Skip if no bias voltage found
-        if bias_mV is None:
+        block_id = curve_indices.get(block_idx, None) if isinstance(curve_indices, dict) else None
+        if block_id is None:
             continue
+
+        if selected_blocks and block_id not in selected_blocks:
+            continue
+
+        metadata_row = block_metadata.get(block_id, {}) if block_metadata else {}
+        bias_mV = metadata_row.get('bias_voltage_mv', None)
+        if bias_mV is None:
+            bias_mV = block_id
         
         hist = histograms[block_idx]
         continuous_rate = float(np.sum(hist) / acq_time_s)
@@ -288,7 +301,7 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_c
         continuous_rates.append(continuous_rate)
         continuous_full_cycle_rates.append(float(continuous_full_cycle_rate))
         
-        print(f"{block_idx:<6} {bias_mV:<12.0f} {signal_rate:<16.2f} {dark_rate:<18.2f} {net_rate:<16.2f}")
+        print(f"{block_id:<6} {bias_mV:<12.2f} {signal_rate:<16.2f} {dark_rate:<18.2f} {net_rate:<16.2f}")
     
     print()
     
@@ -419,6 +432,8 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_c
     # Save summary to JSON
     summary = {
         'measurement': Path(filepath).name,
+        'block_metadata_rows': len(block_metadata) if block_metadata else 0,
+        'selected_blocks': sorted(selected_blocks) if selected_blocks else None,
         'laser_power_nW': laser_power_nW,
         'laser_angle_deg': laser_angle_deg,
         'signal_window_ns': [t_min_ns, t_max_ns],
@@ -454,12 +469,14 @@ def analyze_bias_sweep(filepath, time_window_ns=None, output_dir=None, channel_c
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        print("Usage: python3 analyze_bias_sweep.py <phu_file> [--output-dir <dir>]")
+        print("Usage: python3 analyze_bias_sweep.py <phu_file> [--output-dir <dir>] [--block-metadata-csv <path>] [--select-blocks <list>]")
         sys.exit(1)
     
     filepath = sys.argv[1]
     output_dir = None
     time_window_ns = None
+    block_metadata = None
+    selected_blocks = None
 
     channel_config = None
     if '--channel' in sys.argv:
@@ -474,5 +491,22 @@ if __name__ == '__main__':
         idx = sys.argv.index('--output-dir')
         if idx + 1 < len(sys.argv):
             output_dir = sys.argv[idx + 1]
+
+    if '--block-metadata-csv' in sys.argv:
+        idx = sys.argv.index('--block-metadata-csv')
+        if idx + 1 < len(sys.argv):
+            block_metadata = load_block_metadata(sys.argv[idx + 1])
+
+    if '--select-blocks' in sys.argv:
+        idx = sys.argv.index('--select-blocks')
+        if idx + 1 < len(sys.argv):
+            selected_blocks = parse_block_selection(sys.argv[idx + 1])
     
-    analyze_bias_sweep(filepath, time_window_ns=time_window_ns, output_dir=output_dir, channel_config=channel_config)
+    analyze_bias_sweep(
+        filepath,
+        time_window_ns=time_window_ns,
+        output_dir=output_dir,
+        channel_config=channel_config,
+        block_metadata=block_metadata,
+        selected_blocks=selected_blocks,
+    )

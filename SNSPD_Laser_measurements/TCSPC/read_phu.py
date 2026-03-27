@@ -8,6 +8,7 @@ Based on PicoQuant PHU file format specification.
 import struct
 import os
 import json
+import csv
 import re
 import numpy as np
 import matplotlib.pyplot as plt
@@ -23,6 +24,11 @@ from tcspc_analysis import (
     fit_power_law,
     print_fit_summary,
     print_chi2_explanation,
+)
+from utils.block_metadata import (
+    load_block_metadata,
+    parse_block_selection,
+    build_power_data_from_metadata,
 )
 
 def read_phu_file(filepath, verbose=True):
@@ -215,6 +221,75 @@ def load_power_data(power_file_path):
         print(f"Warning: Could not load power data from {power_file_path}: {e}")
     
     return power_data
+
+
+def filter_curves_by_blocks(header, histograms, selected_blocks):
+    """Return header/histograms filtered to curves whose block ID is selected."""
+    if not selected_blocks:
+        return header, histograms
+
+    curve_indices = header.get('HistResDscr_CurveIndex', {})
+    keep_old_indices = []
+    for curve_idx in range(header.get('HistoResult_NumberOfCurves', 0)):
+        block_id = curve_indices.get(curve_idx, None)
+        if block_id in selected_blocks:
+            keep_old_indices.append(curve_idx)
+
+    if not keep_old_indices:
+        return header, []
+
+    filtered_header = dict(header)
+    for key, value in header.items():
+        if isinstance(value, dict):
+            remapped = {}
+            for new_idx, old_idx in enumerate(keep_old_indices):
+                if old_idx in value:
+                    remapped[new_idx] = value[old_idx]
+            filtered_header[key] = remapped
+
+    filtered_header['HistoResult_NumberOfCurves'] = len(keep_old_indices)
+    filtered_histograms = [histograms[idx] for idx in keep_old_indices if idx < len(histograms)]
+    return filtered_header, filtered_histograms
+
+
+def write_block_overview_csv(header, histograms, output_path, metadata=None):
+    """Write per-block overview so block groups can be selected for sweeps."""
+    curve_indices = header.get('HistResDscr_CurveIndex', {})
+    output_rates = header.get('HistResDscr_HistCountRate', {})
+    sync_rates = header.get('HistResDscr_SyncRate', {})
+    integrals = header.get('HistResDscr_IntegralCount', {})
+
+    with open(output_path, 'w', newline='', encoding='utf-8') as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            'curve_index',
+            'block_id',
+            'hist_count_rate_cts_s',
+            'sync_rate_hz',
+            'integral_count',
+            'total_counts_from_hist',
+            'nd_filter_position',
+            'bias_voltage_mV',
+            'repetition_rate_kHz',
+        ])
+
+        for curve_idx in range(header.get('HistoResult_NumberOfCurves', 0)):
+            block_id = curve_indices.get(curve_idx, None)
+            if block_id is None:
+                continue
+            md = metadata.get(block_id, {}) if metadata else {}
+            total_counts = int(np.sum(histograms[curve_idx])) if curve_idx < len(histograms) else 0
+            writer.writerow([
+                curve_idx,
+                block_id,
+                output_rates.get(curve_idx, ''),
+                sync_rates.get(curve_idx, ''),
+                integrals.get(curve_idx, ''),
+                total_counts,
+                md.get('nd_filter_position', ''),
+                md.get('bias_voltage_mv', ''),
+                md.get('repetition_rate_khz', ''),
+            ])
 
 def plot_count_rate_vs_power(header, histograms, power_data, output_dir, time_window_ns=None, bias_voltage=None,
                              block0_ref_file=None, block0_ref_block=None, debug=False, source_file=None):
@@ -1167,7 +1242,7 @@ def main():
     import re
     
     if len(sys.argv) < 2:
-        print("Usage: python3 read_phu.py <file.phu> [--plot] [--group-by N] [--output-dir DIR] [--block0-file PATH] [--block0-block ID] [--debug]")
+        print("Usage: python3 read_phu.py <file.phu> [--plot] [--group-by N] [--output-dir DIR] [--block0-file PATH] [--block0-block ID] [--block-metadata-csv PATH] [--rotation-csv PATH] [--select-blocks LIST] [--debug]")
         sys.exit(1)
     
     filepath = Path(sys.argv[1])
@@ -1230,6 +1305,24 @@ def main():
             except ValueError:
                 block0_ref_block = None
 
+    metadata_csv_path = None
+    if '--block-metadata-csv' in sys.argv:
+        idx = sys.argv.index('--block-metadata-csv')
+        if idx + 1 < len(sys.argv):
+            metadata_csv_path = Path(sys.argv[idx + 1]).expanduser()
+
+    rotation_csv_path = None
+    if '--rotation-csv' in sys.argv:
+        idx = sys.argv.index('--rotation-csv')
+        if idx + 1 < len(sys.argv):
+            rotation_csv_path = Path(sys.argv[idx + 1]).expanduser()
+
+    selected_blocks = None
+    if '--select-blocks' in sys.argv:
+        idx = sys.argv.index('--select-blocks')
+        if idx + 1 < len(sys.argv):
+            selected_blocks = parse_block_selection(sys.argv[idx + 1])
+
     if not filepath.exists():
         print(f"Error: File not found: {filepath}")
         sys.exit(1)
@@ -1237,19 +1330,39 @@ def main():
     if debug_flag:
         print(f"Reading: {filepath}\n")
     header, histograms = read_phu_file(filepath, verbose=debug_flag)
+
+    metadata = {}
+    if metadata_csv_path is not None:
+        metadata = load_block_metadata(metadata_csv_path)
+        if debug_flag:
+            print(f"Loaded block metadata for {len(metadata)} blocks from {metadata_csv_path}")
+
+    if custom_output_dir is not None and histograms is not None:
+        overview_file = custom_output_dir / "block_overview.csv"
+        write_block_overview_csv(header, histograms, overview_file, metadata=metadata)
+        print(f"✓ Block overview saved: {overview_file}")
+
+    if selected_blocks and histograms is not None:
+        header, histograms = filter_curves_by_blocks(header, histograms, selected_blocks)
+        print(f"Selected {header.get('HistoResult_NumberOfCurves', 0)} curves for blocks: {sorted(selected_blocks)}")
     
     # Try to find and load corresponding power data from Attenuation folder
     power_data = {}
     
-    # Look for power file in the workspace Attenuation folder (using 1-degree interpolated data)
-    workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
-    
-    if workspace_attenuation.exists():
+    # Prefer metadata-based mapping when both metadata CSV and rotation CSV are provided.
+    if metadata and rotation_csv_path is not None:
+        power_data = build_power_data_from_metadata(metadata, rotation_csv_path, output_unit='uW')
         if debug_flag:
-            print(f"Found power data file: {workspace_attenuation.name}")
-        power_data = load_power_data(workspace_attenuation)
-        if debug_flag:
-            print(f"Loaded power data for {len(power_data)} angle points\n")
+            print(f"Loaded metadata-mapped power data for {len(power_data)} blocks from {rotation_csv_path}\n")
+    else:
+        # Legacy default: use block-id-as-angle attenuation map
+        workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
+        if workspace_attenuation.exists():
+            if debug_flag:
+                print(f"Found power data file: {workspace_attenuation.name}")
+            power_data = load_power_data(workspace_attenuation)
+            if debug_flag:
+                print(f"Loaded power data for {len(power_data)} angle points\n")
     
     # Print count rates summary
     print_count_rates_summary(header, group_by=group_by, filepath=filepath, power_data=power_data)
@@ -1267,9 +1380,12 @@ def main():
         
         # Load power data for legend (using 1-degree interpolated data)
         power_data_for_plot = {}
-        workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
-        if workspace_attenuation.exists():
-            power_data_for_plot = load_power_data(workspace_attenuation)
+        if metadata and rotation_csv_path is not None:
+            power_data_for_plot = build_power_data_from_metadata(metadata, rotation_csv_path, output_unit='uW')
+        else:
+            workspace_attenuation = Path(__file__).parent.parent / "Attenuation" / "Rotation_10MHz_1degree_data_20260205.txt"
+            if workspace_attenuation.exists():
+                power_data_for_plot = load_power_data(workspace_attenuation)
         
         # Plot full-range histograms (linear + log)
         plot_output_dir = custom_output_dir if custom_output_dir else filepath.parent
